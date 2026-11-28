@@ -468,6 +468,10 @@ export async function render(container, { navigate, permissions, user }) {
                 promo: !!Number(p.on_promo), regularInput: p.regular_price != null ? String(Number(p.regular_price)) : '',
                 promoPrice: p.promo_price != null ? Number(p.promo_price) : null, forgetPromo: false,
                 soldQty: Number(p.qty_sold),
+                // Goods the store had before using the system (admin / manager).
+                oldStock: !!Number(p.old_stock), origOldStock: !!Number(p.old_stock),
+                oldCost: Number(p.old_stock) && p.old_stock_cost != null ? String(Number(p.old_stock_cost)) : (Number(p.cost_price) > 0 ? String(Number(p.cost_price)) : ''),
+                origOldCost: p.old_stock_cost != null ? Number(p.old_stock_cost) : null,
                 // Cost not from a purchase yet: unknown (0) or set by hand, so it can be set / corrected.
                 costByHand: p.consignor_id == null && !p.last_purchase,
                 pastQty: Number(p.store_sold_qty), claimPast: true,
@@ -1223,6 +1227,7 @@ export async function render(container, { navigate, permissions, user }) {
               </label>
               ${canSetPrice && !e.consigned ? priceFieldHtml(e) : ''}
               ${canSetPrice && !e.consigned && (!(e.costPrice > 0) || e.costByHand) ? knownCostHtml(e) : ''}
+              ${canSetPrice && !e.consigned ? oldStockHtml(e) : ''}
               ${e.consigned ? consignPriceHtml(e) : packsHtml(e)}
               ${canConsign && !e.consigned ? consignHtml(e) : ''}
               ${e.error ? `<div class="error-box" style="margin-top:12px">${escapeHtml(e.error)}</div>` : ''}
@@ -1307,6 +1312,20 @@ export async function render(container, { navigate, permissions, user }) {
                 </label>
                 <div class="muted" style="font-size:12.5px;margin-top:6px" id="bc-known-hint">${knownCostHint(e, cost)}</div>
               </div>`;
+    }
+
+    /** Tick: goods the store had before using the system — their cost is the store's capital, not profit. */
+    function oldStockHtml(e) {
+        const ready = !!res?.old_stock_ready;
+        return `<div style="margin-bottom:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--border)">
+          <label style="display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer">
+            <input type="checkbox" id="bc-old" ${e.oldStock ? 'checked' : ''} ${ready ? '' : 'disabled'} style="width:20px;height:20px"> สินค้าเก่าของร้าน (ซื้อไว้ก่อนใช้ระบบ)</label>
+          <div class="muted" style="font-size:12.5px;margin-top:4px">${ready
+              ? 'ต้นทุนนับเป็นทุนของร้าน ไม่เป็นกำไร: ยอดจากการตรวจนับครั้งแรกและยอดตั้งต้นนับเข้างบลงทุน และเติมต้นทุนให้ยอดขายที่ต้นทุนเป็น 0'
+              : '<span class="pill warn">ยังใช้ไม่ได้</span> ให้ผู้ดูแลระบบรันการปรับฐานข้อมูล (migration 0092) ก่อน'}</div>
+          <label class="field" id="bc-old-cost-wrap" style="display:block;margin-top:8px" ${e.oldStock ? '' : 'hidden'}>ต้นทุนสินค้าเก่า/ชิ้น (บาท)
+            <input id="bc-old-cost" type="number" min="0" step="0.01" value="${escapeHtml(e.oldCost)}" placeholder="ต้นทุนต่อชิ้นของของเดิม" style="width:180px"></label>
+        </div>`;
     }
 
     function knownCostHint(e, cost) {
@@ -1477,6 +1496,11 @@ export async function render(container, { navigate, permissions, user }) {
                 draw();
             }
         });
+        container.querySelector('#bc-old')?.addEventListener('change', (ev) => {
+            e.oldStock = ev.target.checked;
+            container.querySelector('#bc-old-cost-wrap').hidden = !e.oldStock; // no redraw: the dialog stays where it is
+        });
+        container.querySelector('#bc-old-cost')?.addEventListener('input', (ev) => { e.oldCost = ev.target.value; e.oldCostTyped = true; });
         container.querySelector('#bc-known-cost')?.addEventListener('input', (ev) => {
             e.knownCost = ev.target.value;
             container.querySelector('#bc-known-hint').textContent = knownCostHint(e, Number(ev.target.value));
@@ -1565,6 +1589,11 @@ export async function render(container, { navigate, permissions, user }) {
             const priceChanged = setPrice && (promoChanged || Math.abs(Number(e.priceInput) - Number(p0.sale_price)) >= 0.005);
             const knownCost = setPrice && (!(e.costPrice > 0) || e.costByHand) && e.knownCost !== '' ? Number(e.knownCost) : null;
             if (knownCost !== null && !(knownCost > 0)) { e.error = 'ต้นทุน/ชิ้นต้องมากกว่า 0'; draw(); return; }
+            // Old stock: the cost typed for it, else the product cost given just now, else the one already shown.
+            const oldCost = e.oldCostTyped ? Number(e.oldCost) : knownCost || Number(e.oldCost) || e.costPrice;
+            if (setPrice && e.oldStock && !(oldCost > 0)) { e.error = 'สินค้าเก่าของร้านต้องระบุต้นทุน/ชิ้น'; draw(); return; }
+            const oldChanged = setPrice && !!res.old_stock_ready && !e.consign
+                && (e.oldStock !== e.origOldStock || (e.oldStock && Math.abs(oldCost - Number(e.origOldCost)) >= 0.005));
             if (knownCost !== null && !await confirmDialog(
                 e.costPrice > 0
                     ? `แก้ต้นทุน «${e.name.trim()}» จาก ฿${money(e.costPrice)} เป็น ฿${money(knownCost)}/ชิ้น และปรับยอดขายย้อนหลังที่คิดต้นทุนเดิม (หรือ 0) เป็นต้นทุนใหม่ — กำไรย้อนหลังจะคำนวณใหม่`
@@ -1630,6 +1659,11 @@ export async function render(container, { navigate, permissions, user }) {
                     e.imageToken = p.image_token;
                     e.photoData = null;
                 }
+                let oldResult = null;
+                if (oldChanged) {
+                    oldResult = (await api.post(`/inventory/${e.id}/old-stock`, { old: e.oldStock, cost: e.oldStock ? oldCost : '' })
+                        .catch((err) => { throw new Error(`บันทึกข้อมูลสินค้าแล้ว แต่ระบุสินค้าเก่าไม่สำเร็จ: ${err.message}`); })).data;
+                }
                 if (consignor) {
                     await api.post(`/inventory/${e.id}/consign`, {
                         consignor_id: consignor.id, cost_price: Number(e.consignCost), include_past_sales: e.pastQty > 0 && e.claimPast,
@@ -1639,6 +1673,11 @@ export async function render(container, { navigate, permissions, user }) {
                     return;
                 }
                 editing = null;
+                if (oldResult && !out.data.known_cost) {
+                    await load(); // the mark, capital and profit follow
+                    if (oldResult.sales_costed) alertDialog(`เติมต้นทุนให้ยอดขายเดิม ${count(oldResult.sales_costed)} รายการแล้ว`, { title: 'บันทึกสินค้าเก่าแล้ว' });
+                    return;
+                }
                 if (out.data.known_cost) {
                     const k = out.data.known_cost;
                     await load(); // cost, stock value, profit and totals follow the cost
