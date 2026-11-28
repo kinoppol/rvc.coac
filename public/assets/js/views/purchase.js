@@ -690,6 +690,7 @@ export async function render(container, { user, params } = {}) {
         const stock = Number(it.match.qty_stock);
         return `<span class="pill ok" title="มีในสต๊อก ${stock} ชิ้น">เติมสต๊อก</span>
           <div class="muted" style="font-size:11.5px;max-width:170px">→ ${escapeHtml(it.match.name)} · คงเหลือ <span style="${stock < 0 ? 'color:var(--bad)' : ''}">${stock}</span></div>
+          ${it.match.discontinued ? '<div style="font-size:11.5px;max-width:170px;color:var(--warn);font-weight:600" title="สินค้านี้เลิกจำหน่ายอยู่ เมื่อรับสินค้าเข้าสต๊อกจะกลับมาจำหน่ายอัตโนมัติ">เลิกจำหน่ายอยู่ → รับเข้าแล้วกลับมาจำหน่าย</div>' : ''}
           <button type="button" class="link-btn" data-pick>${it.pickedId ? 'เปลี่ยน' : 'ไม่ใช่ตัวนี้? เลือกเอง'}</button>
           ${it.pickedId ? '<button type="button" class="link-btn" data-unpick style="margin-left:6px">ยกเลิกจับคู่</button>' : ''}
           <div><button type="button" class="link-btn" data-new title="ไม่ใช่สินค้าเดิม บันทึกเป็นสินค้าใหม่แยกต่างหาก">เป็นสินค้าใหม่</button></div>`;
@@ -761,7 +762,7 @@ export async function render(container, { user, params } = {}) {
             const res = await api.get(`/purchases/products?q=${encodeURIComponent(q.value.trim())}`).catch(() => ({ data: [] }));
             rows = res.data;
             list.innerHTML = rows.length ? `${res.matched ? `<div class="muted" style="font-size:12.5px;margin-bottom:6px">ไม่พบคำเต็ม แสดงผลที่มีคำว่า "<b>${escapeHtml(res.matched)}</b>"</div>` : ''}<table><thead><tr><th>สินค้า</th><th class="num">คงเหลือ</th><th class="num">ทุน/ชิ้น</th><th class="num">ราคาขาย</th><th></th></tr></thead><tbody>
-              ${rows.map((p, i) => `<tr><td>${escapeHtml(p.name)}<div class="muted" style="font-size:11.5px">${escapeHtml([p.barcode, p.packs].filter(Boolean).join(' · ') || 'ไม่มีบาร์โค้ด')}</div></td>
+              ${rows.map((p, i) => `<tr><td>${escapeHtml(p.name)}${Number(p.discontinued) ? ' <span class="pill warn" style="font-size:11px" title="เลือกแล้วรับเข้าสต๊อก จะกลับมาจำหน่ายอัตโนมัติ">เลิกจำหน่าย · ซื้อแล้วกลับมาจำหน่าย</span>' : ''}<div class="muted" style="font-size:11.5px">${escapeHtml([p.barcode, p.packs].filter(Boolean).join(' · ') || 'ไม่มีบาร์โค้ด')}</div></td>
                 <td class="num" style="${Number(p.qty_stock) < 0 ? 'color:var(--bad);font-weight:600' : ''}">${Number(p.qty_stock)}</td>
                 <td class="num">${money(p.cost_price)}</td><td class="num">${money(p.sale_price)}${p.on_promo ? `<div class="pc-price-tag promo">โปร · ปกติ ${money(p.regular_price)}</div>` : ''}</td>
                 <td><button type="button" class="btn sm" data-choose="${i}">เลือก</button></td></tr>`).join('')}</tbody></table>`
@@ -773,6 +774,7 @@ export async function render(container, { user, params } = {}) {
                 it.notMatch = '';
                 it.match = {
                     product_id: Number(p.id), name: p.name, sale_price: Number(p.sale_price), qty_stock: Number(p.qty_stock), cost_price: Number(p.cost_price),
+                    discontinued: !!Number(p.discontinued),
                     regular_price: p.regular_price != null ? Number(p.regular_price) : null, promo_price: p.promo_price != null ? Number(p.promo_price) : null, on_promo: !!p.on_promo,
                 };
                 it.suggested = normalPrice(it.match);
@@ -1802,6 +1804,8 @@ export async function render(container, { user, params } = {}) {
             const supplyCount = d.items.filter((i) => i.type === 'supply').length;
             const unitsIn = d.items.filter((i) => i.type !== 'supply').reduce((n, i) => n + Number(i.units || 0), 0);
             success = `${d.received ? 'รับสินค้าตามใบสั่งซื้อ' : editing ? 'บันทึกการแก้ไขใบซื้อ' : 'บันทึกใบซื้อ'} ${d.doc_no} แล้ว: สินค้าใหม่ ${newCount} รายการ เติมสต๊อก ${d.items.length - newCount - supplyCount} รายการ (เข้าสต๊อกรวม ${unitsIn} ชิ้น)${supplyCount ? ` ใช้ในกิจการ ${supplyCount} รายการ ฿${money(d.supply_total)}` : ''} ยอด ฿${money(d.total)}`;
+            const back = d.items.filter((i) => i.reactivated).map((i) => i.name);
+            if (back.length) success += ` · กลับมาจำหน่าย ${back.length} รายการ: ${back.join(', ')}`;
             clearForm();
             formOpen = false;
             await loadDocs();

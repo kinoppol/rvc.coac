@@ -78,8 +78,10 @@ class PurchaseController
         $q = trim((string) ($request->getQueryParams()['q'] ?? ''));
         // Normal and promotion prices (migration 0070), so a pick offers both.
         $promo = Db::hasColumn(Db::connection(), 'products', 'on_promo') ? 'p.on_promo, p.regular_price, p.promo_price,' : '';
+        // Discontinued goods are offered too: buying one again puts it back on sale (migration 0067).
+        $disc = Db::hasColumn(Db::connection(), 'products', 'discontinued_at') ? 'p.discontinued_at IS NOT NULL' : '0';
         $stmt = Db::connection()->prepare(
-            "SELECT p.id, p.name, p.barcode, p.qty_stock, p.cost_price, p.sale_price, {$promo}
+            "SELECT p.id, p.name, p.barcode, p.qty_stock, p.cost_price, p.sale_price, {$promo} {$disc} AS discontinued,
                     (SELECT GROUP_CONCAT(CONCAT(b.barcode, '×', b.pack_size) SEPARATOR ', ') FROM product_pack_barcodes b WHERE b.product_id = p.id) AS packs
              FROM products p
              WHERE p.consignor_id IS NULL AND (? = '' OR p.name LIKE ? OR p.barcode = ?

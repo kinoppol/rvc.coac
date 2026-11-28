@@ -202,6 +202,8 @@ class PurchaseService
                     'product_id' => (int) $match['id'], 'name' => $match['name'],
                     'sale_price' => (float) $match['sale_price'], 'qty_stock' => (int) $match['qty_stock'],
                     'cost_price' => (float) $match['cost_price'],
+                    // Restocking it puts it back on sale (ProductRepo::addStock).
+                    'discontinued' => !empty($match['discontinued_at']),
                 ] + self::pricesOf($match) : null,
                 'pack_size' => $l['pack_size'],
                 'units' => $l['units'],
@@ -443,9 +445,13 @@ class PurchaseService
 
             // 1) Undo the old lines, 2) apply the edited ones.
             $stockBefore = $this->stockOf(array_column($old['items'], 'product_id'));
+            $discontinued = $this->discontinuedOf(array_column($old['items'], 'product_id'));
             $createdHere = $this->reverseLines($old['items'], $userId, $ip);
             $this->db->prepare('DELETE FROM purchase_items WHERE purchase_document_id = ?')->execute([$id]);
             $result = $this->applyLines($id, $lines, $createdHere, $userId, $ip);
+            // Applying the lines again is no new purchase: unless the edit brings in more of it,
+            // a product discontinued since stays discontinued.
+            $result = $this->keepDiscontinued($discontinued, $old['items'], $result, $userId, $ip);
 
             // 3) Stock may go below zero (the goods were already sold). A product counted on or
             //    after the receipt date keeps the counted stock.
@@ -628,6 +634,42 @@ class PurchaseService
             }
         }
         return $out;
+    }
+
+    /** @return array<int,array> product id => its discontinued columns, for the products discontinued now */
+    private function discontinuedOf(array $productIds): array
+    {
+        $out = [];
+        foreach (array_unique(array_map('intval', array_filter($productIds))) as $productId) {
+            $p = $this->products->find($productId);
+            if ($p && !empty($p['discontinued_at'])) {
+                $out[$productId] = array_intersect_key($p, array_flip(['discontinued_at', 'discontinued_reason', 'discontinued_by']));
+            }
+        }
+        return $out;
+    }
+
+    private function keepDiscontinued(array $discontinued, array $oldItems, array $result, int $userId, ?string $ip): array
+    {
+        $units = fn (array $lines, int $productId) => array_sum(array_map(
+            fn ($l) => (int) ($l['product_id'] ?? 0) === $productId ? (int) $l['units'] : 0, $lines
+        ));
+        foreach ($discontinued as $productId => $columns) {
+            if ($units($result, $productId) > $units(array_filter($oldItems, fn ($i) => $i['item_type'] === 'stock'), $productId)) {
+                continue;
+            }
+            $set = implode(', ', array_map(fn ($c) => "$c = ?", array_keys($columns)));
+            $this->db->prepare("UPDATE products SET $set WHERE id = ?")->execute([...array_values($columns), $productId]);
+            $this->audit->log('products', $productId, 'update', ['discontinued' => false],
+                ['discontinued' => true, 'note' => 'แก้ไขใบซื้อโดยไม่ได้ซื้อเพิ่ม: คงสถานะเลิกจำหน่าย'], $userId, $ip);
+            foreach ($result as &$r) {
+                if ((int) ($r['product_id'] ?? 0) === $productId) {
+                    $r['reactivated'] = false;
+                }
+            }
+            unset($r);
+        }
+        return $result;
     }
 
     /**
@@ -931,6 +973,8 @@ class PurchaseService
                 'product_id' => $productId, 'type' => 'stock', 'name' => $l['product_name'], 'qty' => $l['qty'], 'pack_size' => $l['pack_size'],
                 'units' => $l['units'], 'piece_cost' => $l['piece_cost'], 'sale_price' => $salePrice, 'new' => $isNew,
                 'promo' => $promo, 'regular_price' => $promo ? $regular : null,
+                // A discontinued product bought again: back on sale.
+                'reactivated' => $match !== null && !empty($match['discontinued_at']) && $l['units'] > 0,
             ];
         }
         return $result;
