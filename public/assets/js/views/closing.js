@@ -332,7 +332,6 @@ export async function render(container, { user, permissions = [] } = {}) {
               ${line('<b>รวมค่าสินค้าฝากขาย</b>', `<b>฿ ${money(m.payouts.total)}</b>`)}
               ${m.payouts.hold ? line('&nbsp;&nbsp;ในนั้นเป็นเงินพัก ' + muted('(ส่งผู้จัดการร้านนำเข้าบัญชีเพื่อผู้ฝากขาย)'), `฿ ${money(m.payouts.hold)}`) : ''}
             </tbody></table>` : '<div class="muted">ไม่มีการจ่ายเงินผู้ฝากขายวันนี้</div>'}
-            ${m.date !== data.today && !m.pa ? daySalesHtml(m) : ''}
             ${m.payouts.pending_count ? pendingHtml(m) : ''}
             ${stepActions(m, 'payouts', !m.payouts.rows.length, 'ยังไม่มีการจ่ายเงินผู้ฝากขาย')}
             ${payAllHtml(m)}
