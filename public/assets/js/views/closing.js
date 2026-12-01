@@ -447,6 +447,7 @@ export async function render(container, { user, permissions = [] } = {}) {
           <table class="cl-t"><tbody>
             ${line(`เงินในลิ้นชัก (ข้อ 1.3)${dr.counted_cash === null ? ' <span class="muted" style="font-size:12px">(ยังไม่ได้นับ ใช้ยอดที่ควรมี)</span>' : ''}`, `฿ ${money(base)}`)}
             ${line('หัก ค่าใช้จ่ายหลังนับปิดยอด (ข้อ 3.4.2)', `฿ ${money(m.expenses.drawer_after)}`)}
+            ${afterPayLines(m).map(([t, v]) => line(`<span class="muted" style="font-size:12.5px">&nbsp;&nbsp;&nbsp;• ${t}</span>`, `<span class="muted" style="font-size:12.5px">฿ ${money(v)}</span>`)).join('')}
             ${line('<b>4.1 เงินสดคงเหลือ</b>', `<b>฿ ${money(dr.after_pay)}</b>`)}
             ${line(`4.2 เก็บไว้ในลิ้นชักเป็นเงินทอนวันถัดไป${m.editing ? `<div class="no-print" style="margin-top:4px"><input data-f="float_kept" type="number" min="0" step="0.25" value="${escapeHtml(m.form.float_kept)}" style="width:130px;text-align:right">
                 <span class="muted" style="font-size:11.5px">ค่าเริ่มต้น ฿${money(m.defaults?.float ?? 1500)} หรือเท่าที่มี</span></div>` : ''}`,
@@ -454,6 +455,18 @@ export async function render(container, { user, permissions = [] } = {}) {
             ${line(`<b>4.3 เงินที่นำส่งวิทยาลัยฯ</b> <span class="muted" style="font-size:12px">ผ่าน ${escapeHtml(sentTo)}</span>`, `<b id="cl-send-v">฿ ${money(expectedSend(m))}</b>`)}
           </tbody></table>
           ${sendFormHtml(m)}`;
+    }
+
+    /** What makes up item 3.4.2 (paid from the drawer after the count): wages, consignors in cash, money held for consignors. */
+    function afterPayLines(m) {
+        const r2 = (v) => Math.round(v * 100) / 100;
+        const hold = r2(Number(m.payouts.hold || 0));
+        const out = [
+            ['ค่าแรง (ข้อ 3.1)', r2(Number(m.wages.from_drawer || 0))],
+            ['ค่าสินค้าฝากขาย เงินสด (ข้อ 3.2)', r2(Number(m.payouts.from_drawer || 0) - hold)],
+            ['ค่าสินค้าฝากขาย พักเงินในบัญชี (ข้อ 3.2)', hold],
+        ];
+        return out.filter(([, v]) => Math.abs(v) >= 0.005);
     }
 
     /** The cash handed over: typed while editing, else as recorded. */
