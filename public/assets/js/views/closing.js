@@ -511,14 +511,14 @@ export async function render(container, { user, permissions = [] } = {}) {
         return `
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
             <div>
-              <div class="muted" style="font-size:12px">สรุปโดย ${escapeHtml(c.closer_name || '-')} · ${fmtDateTime(c.updated_at)}</div>
+              <div class="muted" style="font-size:12px;white-space:nowrap">สรุป: ${escapeHtml(c.closer_name || '-')} · ${fmtDateTime(c.updated_at)}</div>
               ${c.verified_at ? `<div class="pill ok" style="font-size:12px;margin-top:6px">ยืนยันโดย ${escapeHtml(c.verified_by_name || '-')} · ${fmtDateTime(c.verified_at)}</div>` : ''}
               ${isDiff(c.total_sales, m.figures.total_sales) ? `<div class="pill warn" style="font-size:12px;margin-top:6px">ยอดขายเปลี่ยนไปหลังสรุป (ตอนสรุป ฿${money(c.total_sales)}) — ควรสรุปใหม่</div>` : ''}
             </div>
             <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
               ${m.can_submit && !early && (!c.verified_at || data.can_manage) ? '<button type="button" class="btn secondary" id="cl-edit">แก้ไข / สรุปใหม่</button>' : ''}
               ${data.can_manage && !c.verified_at ? (self
-                  ? '<span class="muted" style="font-size:12px;align-self:center">คุณเป็นผู้สรุปวันนี้ ให้ผู้จัดการหรือผู้ดูแลระบบคนอื่นยืนยัน</span>'
+                  ? '<span class="pill warn" style="font-size:12px;align-self:center" title="คุณเป็นผู้สรุปวันนี้ ให้ผู้จัดการหรือผู้ดูแลระบบคนอื่นยืนยัน">รอผู้อื่นยืนยัน</span>'
                   : `<button type="button" class="btn" id="cl-verify" ${m.busy ? 'disabled' : ''}>ยืนยันว่าวิทยาลัยได้รับเงินแล้ว</button>`) : ''}
             </div>
           </div>
