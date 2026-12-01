@@ -209,7 +209,7 @@ export async function render(container, { user, permissions = [] } = {}) {
         const mayAct = m.can_submit;
         const href = `#/${route}${item === 'drawer' ? `?date=${m.date}` : ''}`;
         // Wages and consignor payouts are paid right on the report (item 3 / 4), not on their own page.
-        const inline = mayAct && (item === 'wages' || (item === 'payouts' && m.date === data.today));
+        const inline = mayAct && (item === 'wages' || item === 'payouts');
         if (!missing) return '';
         if (sk) {
             return `<div class="step-note muted" style="font-size:12.5px;margin-top:8px">⏭️ ข้ามไปก่อนโดย ${escapeHtml(sk.user_name || '-')} · ${fmtDateTime(sk.created_at)}${sk.note ? ` · ${escapeHtml(sk.note)}` : ''}
@@ -517,13 +517,14 @@ export async function render(container, { user, permissions = [] } = {}) {
         const o = m.opts;
         if (!m.can_submit || !o || !o.can_payout) return '';
         const methods = Object.entries(PAY_METHOD).filter(([k]) => k !== 'hold' || o.can_hold);
-        if (!m.pa) return '<button type="button" class="btn sm no-print" data-payall-open style="margin:10px 8px 0 0">จ่ายค่าสินค้าฝากขายทุกรายการที่ขายได้วันนี้</button>';
+        const dayLabel = m.date === data.today ? 'วันนี้' : `วันที่ ${fmtDate(m.date)}`;
+        if (!m.pa) return `<button type="button" class="btn sm no-print" data-payall-open style="margin:10px 8px 0 0">จ่ายค่าสินค้าฝากขายทุกรายการที่ขาย${dayLabel}</button>`;
         const p = m.pa;
         const picked = (p.rows || []).filter((r) => p.on[r.consignor_id]);
         const total = Math.round(picked.reduce((s, r) => s + r.amount, 0) * 100) / 100;
         return `
         <div class="no-print cl-pay" style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
-          <div style="font-weight:600;margin-bottom:6px">จ่ายค่าสินค้าฝากขายทุกรายการที่ขายได้วันนี้ (ที่ยังไม่ได้เบิก)</div>
+          <div style="font-weight:600;margin-bottom:6px">จ่ายค่าสินค้าฝากขายทุกรายการที่ขาย${dayLabel} (ที่ยังไม่ได้เบิก)</div>
           ${p.loading ? '<div class="muted">กำลังโหลด...</div>' : !p.rows.length ? '<div class="muted">ไม่มียอดขายสินค้าฝากขายของวันนี้ที่ยังไม่ได้เบิก</div>' : `
           <div class="table-wrap"><table class="cl-t" style="font-size:13px"><tbody>
             ${p.rows.map((r) => `<tr>
@@ -936,7 +937,7 @@ export async function render(container, { user, permissions = [] } = {}) {
                   <td class="num">฿ ${money(r.share)}</td></tr>`).join('')}
                 <tr><td style="padding-left:12px" class="muted">ส่วนของผู้ฝาก ฿${money(sum(g.rows))}${unpaid ? ` · ยังไม่ได้เบิก ฿${money(unpaid)}` : ' · เบิกครบแล้ว'}</td><td></td></tr>`;
           }).join('')}
-          <tr><td><b>รวมส่วนของผู้ฝากทั้งหมด</b>${unpaidAll ? ` <span class="muted" style="font-size:11.5px">(ยังไม่ได้เบิก ฿${money(unpaidAll)} · เบิกได้จากรายงานวันนี้ เลือก "กำหนดเอง")</span>` : ''}</td><td class="num"><b>฿ ${money(sum(rows))}</b></td></tr>
+          <tr><td><b>รวมส่วนของผู้ฝากทั้งหมด</b>${unpaidAll ? ` <span class="muted" style="font-size:11.5px">(ยังไม่ได้เบิก ฿${money(unpaidAll)} · จ่ายได้จากฟอร์มด้านล่าง)</span>` : ''}</td><td class="num"><b>฿ ${money(sum(rows))}</b></td></tr>
           </tbody></table>`;
     }
 

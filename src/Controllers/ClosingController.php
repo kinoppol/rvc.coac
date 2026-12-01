@@ -232,8 +232,8 @@ class ClosingController
             'types' => WageService::TYPES,
             'methods' => WageService::METHODS,
             'drawer' => $drawer->fetchColumn() !== false,
-            // A consignor payout is dated when it is made, so only today's report can pay one.
-            'can_payout' => $date === date('Y-m-d'),
+            // A payout made from a past day's report is dated that day.
+            'can_payout' => true,
             'can_hold' => $this->holds($db)->ready(),
             'default_wage' => (string) (new \App\Services\SettingsService($db))->get('closing_default_wage'),
             'payout_method' => (string) (new \App\Services\SettingsService($db))->get('closing_payout_method'),
@@ -284,7 +284,7 @@ class ClosingController
     public function payPayout(Request $request, Response $response, array $args): Response
     {
         $db = Db::connection();
-        [$date, $err] = $this->actDate($db, $request, $args, true);
+        [$date, $err] = $this->actDate($db, $request, $args);
         if ($err) {
             return $this->error($response, $err[0], $err[1]);
         }
@@ -319,7 +319,7 @@ class ClosingController
             $id = $this->payouts($db)->pay([
                 'consignor_id' => $consignorId, 'from' => $from, 'to' => $to, 'amount' => $amount, 'method' => $method,
                 'product_ids' => (array) ($body['product_ids'] ?? []), 'reason' => (string) ($body['reason'] ?? ''),
-                'stock' => (array) ($body['stock'] ?? []), 'returns' => $returns,
+                'stock' => (array) ($body['stock'] ?? []), 'returns' => $returns, 'paid_on' => $date,
             ], (int) $user['id'], $this->ip($request));
             if ($method === 'cash' && isset($body['from_drawer']) && empty($body['from_drawer'])) {
                 $service->setPayoutDrawer($date, $id, false, (int) $user['id'], $this->ip($request));
@@ -334,7 +334,7 @@ class ClosingController
     public function payoutSales(Request $request, Response $response, array $args): Response
     {
         $db = Db::connection();
-        [$date, $err] = $this->actDate($db, $request, $args, true);
+        [$date, $err] = $this->actDate($db, $request, $args);
         if ($err) {
             return $this->error($response, $err[0], $err[1]);
         }
@@ -354,7 +354,7 @@ class ClosingController
     public function payoutAllPreview(Request $request, Response $response, array $args): Response
     {
         $db = Db::connection();
-        [$date, $err] = $this->actDate($db, $request, $args, true);
+        [$date, $err] = $this->actDate($db, $request, $args);
         if ($err) {
             return $this->error($response, $err[0], $err[1]);
         }
@@ -373,7 +373,7 @@ class ClosingController
     public function payoutAll(Request $request, Response $response, array $args): Response
     {
         $db = Db::connection();
-        [$date, $err] = $this->actDate($db, $request, $args, true);
+        [$date, $err] = $this->actDate($db, $request, $args);
         if ($err) {
             return $this->error($response, $err[0], $err[1]);
         }
@@ -405,7 +405,7 @@ class ClosingController
             try {
                 $id = $this->payouts($db)->pay([
                     'consignor_id' => $c['consignor_id'], 'from' => $date, 'to' => $date, 'amount' => $c['amount'], 'method' => $method,
-                    'product_ids' => $c['product_ids'], 'reason' => '',
+                    'product_ids' => $c['product_ids'], 'reason' => '', 'paid_on' => $date,
                 ], (int) $user['id'], $this->ip($request));
                 $paid[] = ['consignor' => "{$c['code']} - {$c['name']}", 'amount' => $c['amount'], 'method' => $method, 'doc_no' => $this->withdrawals($db)->find($id)['doc_no'] ?? ''];
             } catch (\RuntimeException $e) {

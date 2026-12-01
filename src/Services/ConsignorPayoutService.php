@@ -123,6 +123,13 @@ class ConsignorPayoutService
             $id = $repo->insertPaid($consignorId, $amount, $method, $userId, $ip, $reason !== '' ? $reason : null, $note);
             $this->db->prepare('UPDATE withdrawals SET sales_from = ?, sales_to = ?, sales_amount = ?, note = ? WHERE id = ?')
                 ->execute([$from, $to, $salesAmount, $note, $id]);
+            // Paid from a past day's report: dated that day (keeping the time it was recorded),
+            // so it shows on that day's report and its drawer.
+            $paidOn = (string) ($d['paid_on'] ?? '');
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $paidOn) && $paidOn < date('Y-m-d')) {
+                $this->db->prepare("UPDATE withdrawals SET requested_at = CONCAT(?, ' ', TIME(requested_at)), paid_at = CONCAT(?, ' ', TIME(paid_at)) WHERE id = ?")
+                    ->execute([$paidOn, $paidOn, $id]);
+            }
             if ($lines) {
                 $ids = array_column($lines, 'id');
                 $in = implode(',', array_fill(0, count($ids), '?'));
