@@ -187,6 +187,24 @@ class ClosingController
         return $this->drawerFlag($request, $response, $args, 'setPayoutDrawer');
     }
 
+    /** Switches a consignor payout of the day between cash and held money (body: method). */
+    public function payoutMethod(Request $request, Response $response, array $args): Response
+    {
+        $db = Db::connection();
+        [$date, $err] = $this->actDate($db, $request, $args);
+        if ($err) {
+            return $this->error($response, $err[0], $err[1]);
+        }
+        $service = $this->service($db);
+        try {
+            $service->setPayoutMethod($date, (int) $args['id'], (string) (((array) $request->getParsedBody())['method'] ?? ''),
+                (int) $request->getAttribute('user')['id'], $this->ip($request));
+        } catch (\RuntimeException $e) {
+            return $this->error($response, $e->getMessage(), 422);
+        }
+        return $this->json($response, ['data' => $service->report($date)]);
+    }
+
     /** Whether a wage paid in cash that day came out of the drawer (body: from_drawer). */
     public function wageDrawer(Request $request, Response $response, array $args): Response
     {

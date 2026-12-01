@@ -418,6 +418,8 @@ $app->group('/api', function ($group) {
         ->add(new RoleGuard('closing.submit'));
     $group->post('/closing/{date}/payouts/{id:[0-9]+}', [ClosingController::class, 'payoutDrawer'])
         ->add(new RoleGuard('closing.submit'));
+    $group->post('/closing/{date}/payouts/{id:[0-9]+}/method', [ClosingController::class, 'payoutMethod'])
+        ->add(new RoleGuard('closing.submit'));
     $group->post('/closing/{date}/wages/{id:[0-9]+}', [ClosingController::class, 'wageDrawer'])
         ->add(new RoleGuard('closing.submit'));
     $group->post('/closing/{date}/opening', [ClosingController::class, 'opening'])

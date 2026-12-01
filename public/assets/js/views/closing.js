@@ -330,6 +330,8 @@ export async function render(container, { user, permissions = [] } = {}) {
                   ${m.can_submit ? `<button type="button" class="btn sm secondary no-print" data-wdrawer="${w.id}" data-on="${w.from_drawer ? 0 : 1}">${w.from_drawer ? 'ไม่ได้ใช้เงินจากลิ้นชัก' : 'จ่ายจากลิ้นชักวันนี้'}</button>` : ''}
                 </div>` : ''}
                 ${w.method === 'hold' ? '<div style="margin-top:3px"><span class="pill" style="font-size:11.5px">ดึงจากลิ้นชักเข้าบัญชีเพื่อผู้ฝากขาย</span></div>' : ''}
+                ${m.can_submit && (w.method === 'cash' || w.method === 'hold') && (w.method === 'hold' || m.opts?.can_hold) ? `<div class="no-print" style="display:flex;gap:4px;align-items:center;margin-top:4px;font-size:11.5px"><span class="muted">วิธีจ่าย:</span>
+                  ${[['cash', 'เงินสด'], ['hold', 'พักเงินในบัญชี']].map(([k, v]) => `<button type="button" class="tab-btn ${w.method === k ? 'active' : ''}" style="padding:2px 8px;font-size:11.5px" data-wmethod="${w.id}" data-m="${k}" ${w.method === k ? 'disabled' : ''}>${v}</button>`).join('')}</div>` : ''}
                 ${payoutItemsHtml(w)}</td>
                 <td class="num" style="vertical-align:top;${w.from_drawer ? '' : 'color:var(--muted)'}">฿ ${money(w.amount)}</td></tr>`).join('')}
               ${line('<b>รวมค่าสินค้าฝากขาย</b>', `<b>฿ ${money(m.payouts.total)}</b>`)}
@@ -674,6 +676,7 @@ export async function render(container, { user, permissions = [] } = {}) {
         m.el.querySelectorAll('[data-skip]').forEach((b) => b.addEventListener('click', () => skip(b.dataset.skip, true)));
         m.el.querySelectorAll('[data-pdrawer]').forEach((b) => b.addEventListener('click', () => setDrawer('purchases', Number(b.dataset.pdrawer), b.dataset.on === '1')));
         m.el.querySelectorAll('[data-wgdrawer]').forEach((b) => b.addEventListener('click', () => setDrawer('wages', Number(b.dataset.wgdrawer), b.dataset.on === '1')));
+        m.el.querySelectorAll('[data-wmethod]').forEach((b) => b.addEventListener('click', () => setPayoutMethod(Number(b.dataset.wmethod), b.dataset.m)));
         m.el.querySelectorAll('[data-wdrawer]').forEach((b) => b.addEventListener('click', () => setDrawer('payouts', Number(b.dataset.wdrawer), b.dataset.on === '1')));
         m.el.querySelectorAll('[data-unskip]').forEach((b) => b.addEventListener('click', () => skip(b.dataset.unskip, false)));
         m.el.querySelectorAll('a[href^="#/"]').forEach((a) => a.addEventListener('click', closeDay));
@@ -1335,6 +1338,22 @@ export async function render(container, { user, permissions = [] } = {}) {
             const keepSend = m.editing && Number(m.form.cash_sent) === expectedSend(m);
             Object.assign(m, r);
             if (keepSend) m.form.cash_sent = String(expectedSend(m)); // the suggested amount follows
+            load();
+        } catch (e) {
+            alertDialog(e.message, { tone: 'error' });
+        }
+        drawDay();
+    }
+
+    /** Switches a consignor payout between cash and held money. */
+    async function setPayoutMethod(id, method) {
+        const m = modal;
+        try {
+            const r = (await api.post(`/closing/${m.date}/payouts/${id}/method`, { method })).data;
+            if (docModalGone(m)) return;
+            const keepSend = m.editing && Number(m.form.cash_sent) === expectedSend(m);
+            Object.assign(m, r);
+            if (keepSend) m.form.cash_sent = String(expectedSend(m));
             load();
         } catch (e) {
             alertDialog(e.message, { tone: 'error' });

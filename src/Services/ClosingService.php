@@ -199,6 +199,42 @@ class ClosingService
         return $out;
     }
 
+    /**
+     * Switches a consignor payout of the day between cash and money held for consignors.
+     * Back to cash only while what is held for that consignor still covers it.
+     */
+    public function setPayoutMethod(string $date, int $withdrawalId, string $method, int $userId, ?string $ip): void
+    {
+        if (!in_array($method, ['cash', 'hold'], true)) {
+            throw new \RuntimeException('เปลี่ยนได้เฉพาะเงินสด / พักเงินในบัญชี');
+        }
+        $row = null;
+        foreach ($this->payoutsOf($date) as $p) {
+            if ((int) $p['id'] === $withdrawalId) {
+                $row = $p;
+            }
+        }
+        if (!$row || !in_array($row['method'], ['cash', 'hold'], true)) {
+            throw new \RuntimeException('ไม่พบรายการจ่ายเงินสด / พักเงินให้ผู้ฝากขายของวันนี้');
+        }
+        if ($row['method'] === $method) {
+            return;
+        }
+        $amount = (float) ($row['total_amount'] ?? $row['amount']);
+        $stmt = $this->db->prepare('SELECT consignor_id FROM withdrawals WHERE id = ?');
+        $stmt->execute([$withdrawalId]);
+        $consignorId = (int) $stmt->fetchColumn();
+        $holds = new ConsignorHoldService($this->db, $this->audit, new DocumentNumberService($this->db));
+        if ($method === 'hold' && !$holds->ready()) {
+            throw new \RuntimeException('ยังพักเงินไม่ได้: ให้ผู้ดูแลระบบรันการปรับฐานข้อมูล (migration 0069) ก่อน');
+        }
+        if ($method === 'cash' && $holds->heldOf($consignorId) + 0.005 < $amount) {
+            throw new \RuntimeException('เงินพักของผู้ฝากรายนี้ถูกจ่ายออกไปแล้ว จึงเปลี่ยนเป็นเงินสดไม่ได้');
+        }
+        $this->db->prepare('UPDATE withdrawals SET method = ? WHERE id = ?')->execute([$method, $withdrawalId]);
+        $this->audit->log('withdrawals', $withdrawalId, 'update', ['method' => $row['method']], ['method' => $method, 'closing_date' => $date], $userId, $ip);
+    }
+
     /** Marks whether a consignor paid in cash was paid from its day's drawer. */
     public function setPayoutDrawer(string $date, int $withdrawalId, bool $fromDrawer, int $userId, ?string $ip): void
     {
