@@ -371,6 +371,10 @@ export async function render(container, { user, permissions = [] } = {}) {
             ${totalsHtml}`);
 
         const scroll = m.el.querySelector('.modal-body')?.scrollTop || 0;
+        const TABS = [[1, 'เงินในลิ้นชัก'], [2, 'เงินโอน'], [3, 'ค่าใช้จ่าย'], [4, 'สรุป'], [5, 'เงินขาด / เกิน']];
+        const tab = m.tab || 1;
+        // Steps still to do (or skip), marked on their tab.
+        const tabTodo = { 1: left.includes('drawer'), 3: left.some((k) => k !== 'drawer') };
         m.el.innerHTML = `
         <div class="modal-backdrop">
           <div class="modal" role="dialog" aria-modal="true" aria-label="รายงานสรุปบัญชีวันที่ ${fmtDate(m.date)}" style="width:980px">
@@ -386,26 +390,37 @@ export async function render(container, { user, permissions = [] } = {}) {
                 #cl-report .cl-total { border-top: 2px solid var(--text); }
                 #cl-report .cl-t td.num { white-space: nowrap; }
                 #cl-report .cl-box { min-width: 0; }
-                #cl-report .cl-stack > * + * { margin-top: 14px; }
+                #cl-report .cl-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+                #cl-report .cl-pane { display: none; }
+                #cl-report .cl-pane.on { display: block; }
+                @media print { #cl-report .cl-pane { display: block; margin-top: 14px; } }
               </style>
               <div class="muted" style="font-size:12.5px;margin-bottom:10px">เวรสรุปบัญชี: ${m.on_duty.length ? names(m.on_duty) : 'ไม่มีเวร'}</div>
               ${left.length
                   ? `<div class="hint no-print" style="margin:0 0 14px"><div class="dot">!</div><div>ยังต้องดำเนินการ: <b>${left.map((k) => escapeHtml(SKIP_LABEL[k])).join(', ')}</b> — ทำในแต่ละหัวข้อ หรือกด <b>ข้ามไปก่อน</b></div></div>`
                   : '<div class="pill ok no-print" style="margin-bottom:14px">ข้อมูลของวันครบแล้ว</div>'}
+              <div class="cl-tabs no-print">
+                ${TABS.map(([n, t]) => `<button type="button" class="tab-btn ${tab === n ? 'active' : ''}" data-cl-tab="${n}">${n}. ${t}${tabTodo[n] ? ' <span style="color:var(--bad)">●</span>' : ''}</button>`).join('')}
+              </div>
               <div class="cl-stack">
-                <div class="cl-grid">${drawerBox}${bankBox}</div>
-                ${expenseBox}
-                <div class="cl-grid">${box(4, 'สรุป', summaryHtml(m))}${box(5, 'เงินขาด / เกิน', overShortHtml(m))}</div>
-                ${actionsHtml(m)}
+                ${[drawerBox, bankBox, expenseBox, box(4, 'สรุป', summaryHtml(m)), box(5, 'เงินขาด / เกิน', overShortHtml(m))]
+                    .map((b, i) => `<div class="cl-pane ${tab === i + 1 ? 'on' : ''}">${b}</div>`).join('')}
               </div>
             </div>
-            <div class="modal-foot">
+            <div class="modal-foot" style="flex-wrap:wrap;gap:8px;align-items:center">
               <button type="button" class="btn secondary" id="cl-print">พิมพ์รายงาน</button>
+              <button type="button" class="btn secondary" data-cl-step="-1" ${tab === 1 ? 'disabled' : ''}>‹ ย้อนกลับ</button>
+              <button type="button" class="btn secondary" data-cl-step="1" ${tab === TABS.length ? 'disabled' : ''}>ถัดไป ›</button>
+              <div style="flex:1 1 auto;min-width:0">${actionsHtml(m)}</div>
               <button type="button" class="btn secondary" data-close>ปิด</button>
             </div>
           </div>
         </div>`;
-        m.el.querySelector('.modal-body').scrollTop = scroll;
+        m.el.querySelector('.modal-body').scrollTop = m.tabMoved ? 0 : scroll;
+        m.tabMoved = false;
+        const goTab = (n) => { m.tab = Math.min(TABS.length, Math.max(1, n)); m.tabMoved = true; drawDay(); };
+        m.el.querySelectorAll('[data-cl-tab]').forEach((b) => b.addEventListener('click', () => goTab(Number(b.dataset.clTab))));
+        m.el.querySelectorAll('[data-cl-step]').forEach((b) => b.addEventListener('click', () => goTab(tab + Number(b.dataset.clStep))));
         wireDay();
     }
 
