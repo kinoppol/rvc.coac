@@ -320,7 +320,7 @@ export async function render(container, { user, permissions = [] } = {}) {
 
         const payoutsHtml = `${sub('3.2 ค่าสินค้าฝากขาย')}
             ${m.payouts.rows.length ? `<table class="cl-t"><tbody>
-              ${m.payouts.rows.map((w) => `<tr><td>${escapeHtml(w.consignor_code)} - ${escapeHtml(w.consignor_name)} <span class="muted" style="font-size:11.5px">${escapeHtml(w.doc_no)} · ${PAY_METHOD[w.method] || w.method}</span>
+              ${m.payouts.rows.map((w) => `<tr><td>${escapeHtml(w.consignor_code)} - ${escapeHtml(w.consignor_name)} <span class="muted" style="font-size:11.5px">${escapeHtml(w.doc_no)} · ${PAY_METHOD[w.method] || w.method}${w.paid_day && w.paid_day !== m.date ? ` · จ่ายเมื่อ ${fmtDate(w.paid_day)}` : ''}${w.total_amount && Math.abs(w.total_amount - w.amount) >= 0.005 ? ` · ส่วนของวันนี้จากทั้งใบ ฿${money(w.total_amount)}` : ''}</span>
                 ${w.method === 'cash' ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:3px">
                   ${w.from_drawer ? '<span class="pill" style="font-size:11.5px">จ่ายจากเงินในลิ้นชักวันนี้</span>' : '<span class="pill ok" style="font-size:11.5px">ไม่ได้ใช้เงินจากลิ้นชักวันนี้</span>'}
                   ${w.flagged_by ? `<span class="muted" style="font-size:11px">ระบุโดย ${escapeHtml(w.flagged_by)}</span>` : ''}
@@ -1089,10 +1089,10 @@ export async function render(container, { user, permissions = [] } = {}) {
           ${p.method === 'cash' ? `
           <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;font-size:13px;cursor:pointer">
             <input type="checkbox" data-pf="from_drawer" ${p.from_drawer ? 'checked' : ''} style="margin-top:3px">
-            <span>จ่ายจากเงินในลิ้นชักวันนี้ <span class="muted" style="display:block;font-size:11.5px;font-weight:400">หักในข้อ 4.1 · ไม่ติ๊กถ้าใช้เงินอื่น</span></span>
+            <span>จ่ายจากเงินในลิ้นชักของวันที่ขาย <span class="muted" style="display:block;font-size:11.5px;font-weight:400">หักในข้อ 4.1 ของรายงานวันที่ขายสินค้านั้น · ไม่ติ๊กถ้าใช้เงินอื่น</span></span>
           </label>` : ''}
           ${p.method === 'hold' ? `
-          <div class="muted" style="font-size:12px;margin-top:8px">ดึงเงินจากลิ้นชักวันนี้เข้าบัญชีเพื่อผู้ฝากขาย หักในข้อ 4.1 · ผู้ฝากขายยังไม่ได้รับเงิน ผู้จัดการร้านจ่ายให้ภายหลังเมื่อผู้ฝากขายร้องขอ</div>` : ''}
+          <div class="muted" style="font-size:12px;margin-top:8px">ดึงเงินจากลิ้นชักของวันที่ขายเข้าบัญชีเพื่อผู้ฝากขาย หักในข้อ 4.1 ของวันนั้น · ผู้ฝากขายยังไม่ได้รับเงิน ผู้จัดการร้านจ่ายให้ภายหลังเมื่อผู้ฝากขายร้องขอ</div>` : ''}
           ${m.payError?.kind === 'payouts' ? `<div class="error-box" style="margin-top:10px">${escapeHtml(m.payError.msg)}</div>` : ''}
           <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
             <button type="button" class="btn sm secondary" data-pay-close="payouts">ยกเลิก</button>

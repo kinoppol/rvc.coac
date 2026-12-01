@@ -142,23 +142,61 @@ class ClosingService
      */
     public function payoutsOf(string $date): array
     {
+        // A payout for sales belongs to the drawer of the day those goods were sold (a payout for
+        // several days is split by the sales of each day; paying more or less than the sales counts
+        // on the last day sold). One not tied to sales belongs to the day it was paid.
         $sql = "SELECT w.id, w.doc_no, w.amount, w.method, w.paid_at, c.code AS consignor_code, c.name AS consignor_name,
-                       IF(w.method = 'hold', 1, IF(w.method = 'cash', %s, 0)) AS from_drawer, %s AS flagged_by
+                       IF(w.method = 'hold', 1, IF(w.method = 'cash', %s, 0)) AS from_drawer, %s AS flagged_by, %s
                 FROM withdrawals w JOIN consignors c ON c.id = w.consignor_id %s
-                WHERE w.status = 'paid' AND DATE(w.paid_at) = ? ORDER BY w.id";
-        try {
-            $stmt = $this->db->prepare(sprintf($sql, 'COALESCE(f.from_drawer, 1)', 'u.full_name',
-                'LEFT JOIN closing_payout_flags f ON f.withdrawal_id = w.id LEFT JOIN users u ON u.id = f.user_id'));
-            $stmt->execute([$date]);
-        } catch (\PDOException $e) {
+                WHERE w.status = 'paid' AND %s ORDER BY w.id";
+        $flags = ['COALESCE(f.from_drawer, 1)', 'u.full_name', 'LEFT JOIN closing_payout_flags f ON f.withdrawal_id = w.id LEFT JOIN users u ON u.id = f.user_id'];
+        $noFlags = ['1', 'NULL', '']; // migration 0054 not run yet
+        $bySales = ['w.sales_from, w.sales_to, w.sales_amount', '(DATE(w.paid_at) = ? OR ? BETWEEN w.sales_from AND w.sales_to)', [$date, $date]];
+        $byPaid = ['NULL AS sales_from, NULL AS sales_to, NULL AS sales_amount', 'DATE(w.paid_at) = ?', [$date]]; // migration 0057 not run yet
+        $rows = null;
+        foreach ([[$flags, $bySales], [$noFlags, $bySales], [$flags, $byPaid], [$noFlags, $byPaid]] as [$f, $s]) {
             try {
-                $stmt = $this->db->prepare(sprintf($sql, '1', 'NULL', '')); // migration 0054 not run yet
-                $stmt->execute([$date]);
+                $stmt = $this->db->prepare(sprintf($sql, $f[0], $f[1], $s[0], $f[2], $s[1]));
+                $stmt->execute($s[2]);
+                $rows = $stmt->fetchAll();
+                break;
             } catch (\PDOException $e) {
-                return [];
+                continue;
             }
         }
-        return array_map(fn ($r) => ['from_drawer' => (bool) $r['from_drawer']] + $r, $stmt->fetchAll());
+        if ($rows === null) {
+            return [];
+        }
+        $perDay = $this->db->prepare(
+            'SELECT COALESCE(s.business_date, DATE(s.sale_datetime)) AS day, SUM(si.cost_amount) AS share
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE si.withdrawal_id = ? GROUP BY day'
+        );
+        $out = [];
+        foreach ($rows as $r) {
+            if ($r['sales_from'] === null) {
+                $alloc = [substr((string) $r['paid_at'], 0, 10) => (float) $r['amount']];
+            } else {
+                $alloc = [];
+                try {
+                    $perDay->execute([$r['id']]);
+                    foreach ($perDay->fetchAll() as $d) {
+                        $alloc[$d['day']] = (float) $d['share'];
+                    }
+                } catch (\PDOException $e) {
+                    // no link to sale lines: the whole payout on its last sales day
+                }
+                $last = $alloc ? max(array_keys($alloc)) : (string) $r['sales_to'];
+                $alloc[$last] = ($alloc[$last] ?? 0) + (float) $r['amount'] - array_sum($alloc);
+            }
+            if (!isset($alloc[$date])) {
+                continue;
+            }
+            $r['total_amount'] = $r['amount'];
+            $r['amount'] = round($alloc[$date], 2);
+            $r['paid_day'] = substr((string) $r['paid_at'], 0, 10);
+            $out[] = ['from_drawer' => (bool) $r['from_drawer']] + $r;
+        }
+        return $out;
     }
 
     /** Marks whether a consignor paid in cash was paid from its day's drawer. */
