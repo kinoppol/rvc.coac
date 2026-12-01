@@ -332,7 +332,7 @@ export async function render(container, { user, permissions = [] } = {}) {
               ${line('<b>รวมค่าสินค้าฝากขาย</b>', `<b>฿ ${money(m.payouts.total)}</b>`)}
               ${m.payouts.hold ? line('&nbsp;&nbsp;ในนั้นเป็นเงินพัก ' + muted('(ส่งผู้จัดการร้านนำเข้าบัญชีเพื่อผู้ฝากขาย)'), `฿ ${money(m.payouts.hold)}`) : ''}
             </tbody></table>` : '<div class="muted">ไม่มีการจ่ายเงินผู้ฝากขายวันนี้</div>'}
-            ${m.date !== data.today ? daySalesHtml(m) : ''}
+            ${m.date !== data.today && !m.pa ? daySalesHtml(m) : ''}
             ${m.payouts.pending_count ? pendingHtml(m) : ''}
             ${stepActions(m, 'payouts', !m.payouts.rows.length, 'ยังไม่มีการจ่ายเงินผู้ฝากขาย')}
             ${payAllHtml(m)}
@@ -526,16 +526,24 @@ export async function render(container, { user, permissions = [] } = {}) {
         <div class="no-print cl-pay" style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
           <div style="font-weight:600;margin-bottom:6px">จ่ายค่าสินค้าฝากขายทุกรายการที่ขาย${dayLabel} (ที่ยังไม่ได้เบิก)</div>
           ${p.loading ? '<div class="muted">กำลังโหลด...</div>' : !p.rows.length ? '<div class="muted">ไม่มียอดขายสินค้าฝากขายของวันนี้ที่ยังไม่ได้เบิก</div>' : `
-          <div class="table-wrap"><table class="cl-t" style="font-size:13px"><tbody>
-            ${p.rows.map((r) => `<tr>
-              <td><label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" data-pa-on="${r.consignor_id}" ${p.on[r.consignor_id] ? 'checked' : ''}>
-                ${escapeHtml(r.code)} - ${escapeHtml(r.name)}</label></td>
-              <td class="num">฿ ${money(r.amount)}</td>
-              <td style="text-align:right"><select data-pa-method="${r.consignor_id}" ${p.on[r.consignor_id] ? '' : 'disabled'}>
-                ${methods.map(([k, v]) => `<option value="${k}" ${p.method[r.consignor_id] === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
-            </tr>`).join('')}
-            <tr><td><b>รวม ${picked.length} ราย</b></td><td class="num"><b>฿ ${money(total)}</b></td><td></td></tr>
-          </tbody></table></div>
+          ${p.rows.map((r) => {
+              // The consignor's unpaid lines of the day, so each one can be checked on its own.
+              const items = (m.payouts.sales || []).filter((x) => x.consignor_id === r.consignor_id && !x.withdrawal_id);
+              const on = p.on[r.consignor_id];
+              return `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px;${on ? '' : 'opacity:.6'}">
+                <div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between">
+                  <label style="display:flex;gap:6px;align-items:center;cursor:pointer;font-weight:600;font-size:13px"><input type="checkbox" data-pa-on="${r.consignor_id}" ${on ? 'checked' : ''}>
+                    ${escapeHtml(r.code)} - ${escapeHtml(r.name)}</label>
+                  <select data-pa-method="${r.consignor_id}" ${on ? '' : 'disabled'}>
+                    ${methods.map(([k, v]) => `<option value="${k}" ${p.method[r.consignor_id] === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+                </div>
+                ${items.length ? `<table class="cl-t" style="font-size:12.5px;margin-top:4px"><tbody>
+                  ${items.map((x) => `<tr><td style="padding-left:22px">${escapeHtml(x.name)} <span class="muted" style="font-size:11.5px">ขาย ${Number(x.qty)} ชิ้น ฿${money(x.sales)}</span></td><td class="num">฿ ${money(x.share)}</td></tr>`).join('')}
+                </tbody></table>` : ''}
+                <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:4px;padding-left:22px"><b>ส่วนของผู้ฝาก</b><b>฿ ${money(r.amount)}</b></div>
+              </div>`;
+          }).join('')}
+          <div style="display:flex;justify-content:space-between;font-size:13.5px"><b>รวม ${picked.length} ราย</b><b>฿ ${money(total)}</b></div>
           <div class="muted" style="font-size:12px;margin-top:4px">จ่ายตามส่วนของผู้ฝาก (หลังหักค่าฝากขาย) · เงินสดและพักเงินในบัญชีดึงจากลิ้นชักวันนี้</div>`}
           <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
             <button type="button" class="btn sm secondary" data-payall-close>ยกเลิก</button>
