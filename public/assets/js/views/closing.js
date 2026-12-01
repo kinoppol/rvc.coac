@@ -264,10 +264,13 @@ export async function render(container, { user, permissions = [] } = {}) {
 
         // 1. Cash in the drawer: before closing, what should be there, what was counted.
         const drawerBox = box(1, 'เงินในลิ้นชัก', dr ? `
-            <table class="cl-t"><tbody>
+            <table class="cl-t"><tbody class="cl-open">
+              <tr><td colspan="2" class="cl-tag">☀️ ตอนเปิดร้าน / ระหว่างวัน</td></tr>
               ${openingHtml(m, dr, line)}
               ${line('&nbsp;&nbsp;+ ยอดขายเงินสดหลังเปิดร้าน', `฿ ${money(f.cash_sales - (dr.cash_before_open || 0))}`)}
               ${line('<b>1.1 เงินก่อนปิดร้าน</b> ' + muted('(เงินที่นับได้ตอนเปิดร้าน + ยอดขายเงินสดหลังเปิดร้าน)'), `<b>฿ ${money(dr.opening_cash + f.cash_sales)}</b>`)}
+            </tbody><tbody class="cl-close">
+              <tr><td colspan="2" class="cl-tag">🌙 ตอนปิดร้าน</td></tr>
               ${line('1.2 หัก ค่าซื้อสินค้าที่ใช้เงินในลิ้นชัก ' + muted('(ข้อ 3.3)'), `฿ ${money(f.purchase_out)}`)}
               ${line('<b>ยอดเงินที่ควรมีในลิ้นชัก</b>', `<b>฿ ${money(dr.should_have)}</b>`)}
               ${countedHtml(m, dr, line)}
@@ -393,6 +396,12 @@ export async function render(container, { user, permissions = [] } = {}) {
                 #cl-report .cl-total { border-top: 2px solid var(--text); }
                 #cl-report .cl-t td.num { white-space: nowrap; }
                 #cl-report .cl-box { min-width: 0; }
+                #cl-report .cl-open td { background: rgba(245, 158, 11, .10); }
+                #cl-report .cl-close td { background: rgba(59, 130, 246, .10); }
+                #cl-report .cl-tag { font-size: 12px; font-weight: 700; color: var(--muted); }
+                #cl-report .cl-open td:first-child, #cl-report .cl-close td:first-child { padding-left: 8px; }
+                #cl-report .cl-open td:last-child, #cl-report .cl-close td:last-child { padding-right: 8px; }
+                #cl-report .cl-close tr:first-child td { border-top: 6px solid var(--surface); }
                 #cl-report .cl-pane { display: none; }
                 #cl-report .cl-pane.on { display: block; }
                 @media print { #cl-report .cl-pane { display: block; margin-top: 14px; } }
