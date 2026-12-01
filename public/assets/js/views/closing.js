@@ -377,10 +377,13 @@ export async function render(container, { user, permissions = [] } = {}) {
         const tabTodo = { 1: left.includes('drawer'), 3: left.some((k) => k !== 'drawer') };
         m.el.innerHTML = `
         <div class="modal-backdrop">
-          <div class="modal" role="dialog" aria-modal="true" aria-label="รายงานสรุปบัญชีวันที่ ${fmtDate(m.date)}" style="width:980px">
+          <div class="modal" role="dialog" aria-modal="true" aria-label="รายงานสรุปบัญชีวันที่ ${fmtDate(m.date)}" style="width:980px;height:calc(100vh - 32px)">
             <div class="modal-head">
               <h2>รายงานสรุปบัญชีประจำวัน${weekday} ${fmtDate(m.date)} ${statusPill(c)}</h2>
               <button type="button" class="modal-close" data-close aria-label="ปิด">✕</button>
+            </div>
+            <div class="no-print" style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px;border-bottom:1px solid var(--border);flex:none">
+              ${TABS.map(([n, t]) => `<button type="button" class="tab-btn ${tab === n ? 'active' : ''}" data-cl-tab="${n}">${n}. ${t}${tabTodo[n] ? ' <span style="color:var(--bad)">●</span>' : ''}</button>`).join('')}
             </div>
             <div class="modal-body" id="cl-report">
               <style>
@@ -390,7 +393,6 @@ export async function render(container, { user, permissions = [] } = {}) {
                 #cl-report .cl-total { border-top: 2px solid var(--text); }
                 #cl-report .cl-t td.num { white-space: nowrap; }
                 #cl-report .cl-box { min-width: 0; }
-                #cl-report .cl-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
                 #cl-report .cl-pane { display: none; }
                 #cl-report .cl-pane.on { display: block; }
                 @media print { #cl-report .cl-pane { display: block; margin-top: 14px; } }
@@ -399,9 +401,6 @@ export async function render(container, { user, permissions = [] } = {}) {
               ${left.length
                   ? `<div class="hint no-print" style="margin:0 0 14px"><div class="dot">!</div><div>ยังต้องดำเนินการ: <b>${left.map((k) => escapeHtml(SKIP_LABEL[k])).join(', ')}</b> — ทำในแต่ละหัวข้อ หรือกด <b>ข้ามไปก่อน</b></div></div>`
                   : '<div class="pill ok no-print" style="margin-bottom:14px">ข้อมูลของวันครบแล้ว</div>'}
-              <div class="cl-tabs no-print">
-                ${TABS.map(([n, t]) => `<button type="button" class="tab-btn ${tab === n ? 'active' : ''}" data-cl-tab="${n}">${n}. ${t}${tabTodo[n] ? ' <span style="color:var(--bad)">●</span>' : ''}</button>`).join('')}
-              </div>
               <div class="cl-stack">
                 ${[drawerBox, bankBox, expenseBox, box(4, 'สรุป', summaryHtml(m)), box(5, 'เงินขาด / เกิน', overShortHtml(m))]
                     .map((b, i) => `<div class="cl-pane ${tab === i + 1 ? 'on' : ''}">${b}</div>`).join('')}
