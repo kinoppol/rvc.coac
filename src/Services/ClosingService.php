@@ -703,6 +703,41 @@ class ClosingService
             [$date, $date]
         );
         $payouts = $this->payoutsOf($date);
+        // What each payout paid for: the products of the sales it settled, with their quantities and share.
+        if ($payouts) {
+            $ids = array_map(fn ($p) => (int) $p['id'], $payouts);
+            $items = [];
+            foreach ($q(
+                'SELECT si.withdrawal_id, si.product_id, p.name, SUM(si.qty) AS qty, ROUND(SUM(si.cost_amount), 2) AS share,
+                        MIN(COALESCE(s.business_date, DATE(s.sale_datetime))) AS first_day,
+                        MAX(COALESCE(s.business_date, DATE(s.sale_datetime))) AS last_day
+                 FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN products p ON p.id = si.product_id
+                 WHERE si.withdrawal_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')
+                 GROUP BY si.withdrawal_id, si.product_id, p.name ORDER BY p.name',
+                $ids
+            ) as $r) {
+                $items[(int) $r['withdrawal_id']][] = [
+                    'product_id' => (int) $r['product_id'], 'name' => $r['name'], 'qty' => (float) $r['qty'],
+                    'share' => (float) $r['share'], 'first_day' => $r['first_day'], 'last_day' => $r['last_day'],
+                ];
+            }
+            foreach ($payouts as &$p) {
+                $p['items'] = $items[(int) $p['id']] ?? [];
+            }
+            unset($p);
+        }
+        // The day's sales of consignor goods, per consignor and product, and which payout (if any) settled them.
+        $consignorSales = $q(
+            "SELECT si.consignor_id, c.code AS consignor_code, c.name AS consignor_name, si.product_id, p.name,
+                    SUM(si.qty) AS qty, ROUND(SUM(si.qty * si.unit_price), 2) AS sales, ROUND(SUM(si.cost_amount), 2) AS share,
+                    si.withdrawal_id, w.doc_no, DATE(w.paid_at) AS paid_day
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN products p ON p.id = si.product_id
+             JOIN consignors c ON c.id = si.consignor_id LEFT JOIN withdrawals w ON w.id = si.withdrawal_id
+             WHERE COALESCE(s.business_date, DATE(s.sale_datetime)) = ?
+             GROUP BY si.consignor_id, c.code, c.name, si.product_id, p.name, si.withdrawal_id, w.doc_no, DATE(w.paid_at)
+             ORDER BY c.code, p.name, si.withdrawal_id",
+            [$date]
+        );
         $pending = $q("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount FROM withdrawals WHERE status = 'pending'", [])[0]
             ?? ['n' => 0, 'amount' => 0];
         $purchases = $this->purchasesOf($date);
@@ -735,7 +770,12 @@ class ClosingService
             'payouts' => ['rows' => $payouts, 'total' => $sum($payouts, 'amount'),
                 'cash' => $sum(array_filter($payouts, fn ($w) => $w['method'] === 'cash'), 'amount'), 'from_drawer' => $f['payout_out'],
                 'hold' => $sum(array_filter($payouts, fn ($w) => $w['method'] === 'hold'), 'amount'),
-                'pending_count' => (int) $pending['n'], 'pending_amount' => round((float) $pending['amount'], 2)],
+                'pending_count' => (int) $pending['n'], 'pending_amount' => round((float) $pending['amount'], 2),
+                'sales' => array_map(fn ($r) => [
+                    'consignor_id' => (int) $r['consignor_id'], 'product_id' => (int) $r['product_id'], 'qty' => (float) $r['qty'],
+                    'sales' => (float) $r['sales'], 'share' => (float) $r['share'],
+                    'withdrawal_id' => $r['withdrawal_id'] === null ? null : (int) $r['withdrawal_id'],
+                ] + $r, $consignorSales)],
             'purchases' => ['rows' => $purchases, 'total' => $sum($purchases, 'total'), 'from_drawer' => $f['purchase_out']],
             'skips' => (object) $skips,
         ];

@@ -326,11 +326,13 @@ export async function render(container, { user, permissions = [] } = {}) {
                   ${w.flagged_by ? `<span class="muted" style="font-size:11px">ระบุโดย ${escapeHtml(w.flagged_by)}</span>` : ''}
                   ${m.can_submit ? `<button type="button" class="btn sm secondary no-print" data-wdrawer="${w.id}" data-on="${w.from_drawer ? 0 : 1}">${w.from_drawer ? 'ไม่ได้ใช้เงินจากลิ้นชัก' : 'จ่ายจากลิ้นชักวันนี้'}</button>` : ''}
                 </div>` : ''}
-                ${w.method === 'hold' ? '<div style="margin-top:3px"><span class="pill" style="font-size:11.5px">ดึงจากลิ้นชักเข้าบัญชีเพื่อผู้ฝากขาย</span></div>' : ''}</td>
+                ${w.method === 'hold' ? '<div style="margin-top:3px"><span class="pill" style="font-size:11.5px">ดึงจากลิ้นชักเข้าบัญชีเพื่อผู้ฝากขาย</span></div>' : ''}
+                ${payoutItemsHtml(w)}</td>
                 <td class="num" style="vertical-align:top;${w.from_drawer ? '' : 'color:var(--muted)'}">฿ ${money(w.amount)}</td></tr>`).join('')}
               ${line('<b>รวมค่าสินค้าฝากขาย</b>', `<b>฿ ${money(m.payouts.total)}</b>`)}
               ${m.payouts.hold ? line('&nbsp;&nbsp;ในนั้นเป็นเงินพัก ' + muted('(ส่งผู้จัดการร้านนำเข้าบัญชีเพื่อผู้ฝากขาย)'), `฿ ${money(m.payouts.hold)}`) : ''}
             </tbody></table>` : '<div class="muted">ไม่มีการจ่ายเงินผู้ฝากขายวันนี้</div>'}
+            ${m.date !== data.today ? daySalesHtml(m) : ''}
             ${m.payouts.pending_count ? pendingHtml(m) : ''}
             ${stepActions(m, 'payouts', !m.payouts.rows.length, 'ยังไม่มีการจ่ายเงินผู้ฝากขาย')}
             ${payAllHtml(m)}
@@ -899,6 +901,43 @@ export async function render(container, { user, permissions = [] } = {}) {
             <button type="button" class="btn sm" data-pay-save="wages" ${m.payBusy ? 'disabled' : ''}>${m.payBusy ? 'กำลังบันทึก...' : 'บันทึกการจ่ายค่าแรง'}</button>
           </div>
         </div>`;
+    }
+
+    /** The products a payout paid for, each with its pieces and share, and their total. */
+    function payoutItemsHtml(w) {
+        const items = w.items || [];
+        if (!items.length) return '';
+        const total = Math.round(items.reduce((t, x) => t + Number(x.share), 0) * 100) / 100;
+        const days = (x) => (x.first_day === x.last_day ? fmtDate(x.first_day) : `${fmtDate(x.first_day)} – ${fmtDate(x.last_day)}`);
+        return `<table class="cl-t" style="font-size:12px;margin:4px 0 0 12px;width:calc(100% - 12px)"><tbody>
+            ${items.map((x) => `<tr><td class="muted">${escapeHtml(x.name)} · ${Number(x.qty)} ชิ้น · ขายวันที่ ${days(x)}</td><td class="num muted">฿ ${money(x.share)}</td></tr>`).join('')}
+            <tr><td class="muted">รวมจากรายการขาย ${items.length} รายการ</td><td class="num muted"><b>฿ ${money(total)}</b></td></tr>
+          </tbody></table>`;
+    }
+
+    /** A past day's sales of consignor goods: per consignor and product, paid out (by which document) or not yet. */
+    function daySalesHtml(m) {
+        const rows = m.payouts.sales || [];
+        if (!rows.length) return `<div class="muted" style="font-size:12.5px;margin-top:8px">ไม่มีรายการขายสินค้าฝากขายวันที่ ${fmtDate(m.date)}</div>`;
+        const groups = new Map();
+        rows.forEach((r) => {
+            if (!groups.has(r.consignor_id)) groups.set(r.consignor_id, { code: r.consignor_code, name: r.consignor_name, rows: [] });
+            groups.get(r.consignor_id).rows.push(r);
+        });
+        const sum = (list) => Math.round(list.reduce((t, x) => t + Number(x.share), 0) * 100) / 100;
+        const unpaidAll = sum(rows.filter((r) => !r.withdrawal_id));
+        return `<div style="font-weight:600;font-size:13px;margin-top:12px">รายการขายสินค้าฝากขายวันที่ ${fmtDate(m.date)}</div>
+          <table class="cl-t" style="font-size:12.5px"><tbody>
+          ${[...groups.values()].map((g) => {
+              const unpaid = sum(g.rows.filter((r) => !r.withdrawal_id));
+              return `<tr><td colspan="2" style="font-weight:600;padding-top:6px">${escapeHtml(g.code)} - ${escapeHtml(g.name)}</td></tr>
+                ${g.rows.map((r) => `<tr><td style="padding-left:12px">${escapeHtml(r.name)} <span class="muted" style="font-size:11.5px">ขาย ${Number(r.qty)} ชิ้น ฿${money(r.sales)}</span>
+                    ${r.withdrawal_id ? `<span class="pill ok" style="font-size:11px">เบิกแล้ว ${escapeHtml(r.doc_no || '')}${r.paid_day ? ` · ${fmtDate(r.paid_day)}` : ''}</span>` : '<span class="pill warn" style="font-size:11px">ยังไม่ได้เบิก</span>'}</td>
+                  <td class="num">฿ ${money(r.share)}</td></tr>`).join('')}
+                <tr><td style="padding-left:12px" class="muted">ส่วนของผู้ฝาก ฿${money(sum(g.rows))}${unpaid ? ` · ยังไม่ได้เบิก ฿${money(unpaid)}` : ' · เบิกครบแล้ว'}</td><td></td></tr>`;
+          }).join('')}
+          <tr><td><b>รวมส่วนของผู้ฝากทั้งหมด</b>${unpaidAll ? ` <span class="muted" style="font-size:11.5px">(ยังไม่ได้เบิก ฿${money(unpaidAll)} · เบิกได้จากรายงานวันนี้ เลือก "กำหนดเอง")</span>` : ''}</td><td class="num"><b>฿ ${money(sum(rows))}</b></td></tr>
+          </tbody></table>`;
     }
 
     /** Monday of the week the report's day falls in (ISO). */
