@@ -74,6 +74,43 @@ class ReturnController
         return $this->json($response, ['data' => $result], 201);
     }
 
+    /** Backdated return (return.backdate): what the consignor had in the store at the end of ?date=. */
+    public function backdatePreview(Request $request, Response $response): Response
+    {
+        $params = $request->getQueryParams();
+        $consignorId = (int) ($params['consignor_id'] ?? 0);
+        $date = trim((string) ($params['date'] ?? ''));
+        $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if (!$consignorId || !$d || $d->format('Y-m-d') !== $date) {
+            return $this->error($response, 'กรุณาเลือกผู้ฝากขายและวันที่คืน', 422);
+        }
+        return $this->json($response, ['data' => self::service(Db::connection())->stockAsOf($consignorId, $date)]);
+    }
+
+    /** Backdated return (return.backdate): every piece the consignor had at the end of the day, with a reason. */
+    public function backdate(Request $request, Response $response): Response
+    {
+        $body = (array) $request->getParsedBody();
+        $consignorId = (int) ($body['consignor_id'] ?? 0);
+        if (!$consignorId) {
+            return $this->error($response, 'กรุณาเลือกผู้ฝากขาย', 422);
+        }
+        $user = $request->getAttribute('user');
+        try {
+            $result = self::service(Db::connection())->returnAllBackdated(
+                $consignorId,
+                trim((string) ($body['date'] ?? '')),
+                (string) ($body['reason'] ?? ''),
+                isset($body['recipient_name']) ? (string) $body['recipient_name'] : null,
+                (int) $user['id'],
+                $request->getServerParams()['REMOTE_ADDR'] ?? null
+            );
+        } catch (\RuntimeException $e) {
+            return $this->error($response, $e->getMessage(), 422);
+        }
+        return $this->json($response, ['data' => $result], 201);
+    }
+
     public function store(Request $request, Response $response): Response
     {
         $body = (array) $request->getParsedBody();

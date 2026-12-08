@@ -319,6 +319,10 @@ $app->group('/api', function ($group) {
     $group->get('/returns/stock/{id}', [ReturnController::class, 'stockFor']);
     $group->post('/returns', [ReturnController::class, 'store'])
         ->add(new RoleGuard('return.create'));
+    $group->get('/returns/backdate', [ReturnController::class, 'backdatePreview'])
+        ->add(new RoleGuard('return.backdate'));
+    $group->post('/returns/backdate', [ReturnController::class, 'backdate'])
+        ->add(new RoleGuard('return.backdate'));
     $group->get('/returns/docs', [ReturnController::class, 'documents'])
         ->add(new RoleGuard('return.create'));
     $group->get('/returns/docs/{id:[0-9]+}', [ReturnController::class, 'document'])

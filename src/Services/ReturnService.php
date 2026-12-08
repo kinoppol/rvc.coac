@@ -114,6 +114,99 @@ class ReturnService
         }
     }
 
+    /**
+     * What a consignor had in the store at the end of $date, for a return the staff forgot to
+     * record: each product's stock now, less what was received after that day (later lots
+     * were not there to give back). sold_after: pieces of it sold after that day, a sign the
+     * goods may still have been in the store.
+     * @return array<int,array{product_id:int, name:string, sale_price:float, qty_stock:int, received_after:int, sold_after:int, qty:int}>
+     */
+    public function stockAsOf(int $consignorId, string $date, bool $lock = false): array
+    {
+        $next = (new \DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d') . ' 00:00:00';
+        $notCancelled = \App\Support\Db::hasColumn($this->db, 'receive_documents', 'cancelled_at') ? ' AND rd.cancelled_at IS NULL' : '';
+        $stmt = $this->db->prepare(
+            "SELECT p.id AS product_id, p.name, p.sale_price, p.qty_stock,
+                    (SELECT COALESCE(SUM(ri.qty), 0) FROM receive_items ri JOIN receive_documents rd ON rd.id = ri.receive_document_id
+                      WHERE ri.product_id = p.id AND rd.created_at >= ?{$notCancelled}) AS received_after,
+                    (SELECT COALESCE(SUM(si.qty), 0) FROM sale_items si JOIN sales s ON s.id = si.sale_id
+                      WHERE si.product_id = p.id AND COALESCE(s.business_date, DATE(s.sale_datetime)) > ?) AS sold_after
+             FROM products p
+             WHERE p.consignor_id = ? AND p.qty_stock > 0
+             ORDER BY p.name ASC, p.id ASC" . ($lock ? ' FOR UPDATE' : '')
+        );
+        $stmt->execute([$next, $date, $consignorId]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $r) {
+            $qty = (int) $r['qty_stock'] - (int) $r['received_after'];
+            if ($qty <= 0) {
+                continue;
+            }
+            $out[] = [
+                'product_id' => (int) $r['product_id'], 'name' => $r['name'], 'sale_price' => (float) $r['sale_price'],
+                'qty_stock' => (int) $r['qty_stock'], 'received_after' => (int) $r['received_after'],
+                'sold_after' => (int) $r['sold_after'], 'qty' => $qty,
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * A return the staff forgot to record: every consigned piece the consignor had in the store
+     * at the end of $date goes back, on a return document dated that day with the reason
+     * (admin / store manager; the controller checks the permission).
+     */
+    public function returnAllBackdated(int $consignorId, string $date, string $reason, ?string $recipientName, int $userId, ?string $ip): array
+    {
+        $reason = mb_substr(trim($reason), 0, 255);
+        if ($reason === '') {
+            throw new \RuntimeException('กรุณาระบุเหตุผลที่บันทึกคืนย้อนหลัง');
+        }
+        $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if (!$d || $d->format('Y-m-d') !== $date) {
+            throw new \RuntimeException('วันที่คืนไม่ถูกต้อง');
+        }
+        if ($date >= date('Y-m-d')) {
+            throw new \RuntimeException('วันที่คืนย้อนหลังต้องก่อนวันนี้ (คืนวันนี้ใช้การคืนสินค้าตามปกติ)');
+        }
+        if (!\App\Support\Db::hasColumn($this->db, 'return_documents', 'backdate_reason')) {
+            throw new \RuntimeException('ยังคืนย้อนหลังไม่ได้: ให้ผู้ดูแลระบบรันการปรับฐานข้อมูล (migration 0093) ก่อน');
+        }
+        // The day's end, so the return comes after whatever else happened that day.
+        $at = new \DateTimeImmutable($date . ' 23:59:59');
+
+        $this->db->beginTransaction();
+        try {
+            $lines = $this->stockAsOf($consignorId, $date, true);
+            if (!$lines) {
+                throw new \RuntimeException('ผู้ฝากรายนี้ไม่มีสินค้าคงเหลือ ณ วันที่ ' . $date . ' ให้คืน');
+            }
+            $recipient = trim((string) $recipientName);
+            $result = $this->returnGoods(
+                $consignorId,
+                array_map(fn ($l) => ['product_id' => $l['product_id'], 'qty' => $l['qty']], $lines),
+                $recipient !== '' ? mb_substr($recipient, 0, 150) : null,
+                $userId, $ip, $at
+            );
+            $this->db->prepare('UPDATE return_documents SET backdate_reason = ?, backdate_entered_at = NOW() WHERE id = ?')
+                ->execute([$reason, $result['id']]);
+            // Products now at 0: close their lines in open counting rounds, as a whole return does.
+            $counts = new StockCountService($this->db, $this->docs, $this->audit);
+            foreach ($lines as $l) {
+                if ($l['qty'] === $l['qty_stock']) {
+                    $counts->closeReturnedLines($l['product_id'], StockCountService::RETURNED_NOTE . " (ปรับยอดเป็น 0) ตามใบคืน {$result['doc_no']}");
+                }
+            }
+            $this->audit->log('return_documents', $result['id'], 'backdate', null,
+                ['doc_no' => $result['doc_no'], 'return_date' => $date, 'reason' => $reason, 'total_qty' => $result['total_qty']], $userId, $ip);
+            $this->db->commit();
+        } catch (\Throwable $e) {
+            $this->db->rollBack();
+            throw $e;
+        }
+        return $result + ['return_date' => $date];
+    }
+
     /** Recent return documents (newest first), optionally matching a doc no., consignor, recipient or product name. */
     public function documents(string $q = '', int $limit = 50): array
     {
@@ -121,6 +214,9 @@ class ReturnService
         // Cancel columns come with migration 0050; until it runs nothing is cancelled.
         $cancel = \App\Support\Db::hasColumn($this->db, 'return_documents', 'cancelled_at')
             ? 'rd.cancelled_at, rd.cancel_reason' : 'NULL AS cancelled_at, NULL AS cancel_reason';
+        // Backdated returns (migration 0093) show their reason.
+        $cancel .= \App\Support\Db::hasColumn($this->db, 'return_documents', 'backdate_reason')
+            ? ', rd.backdate_reason, rd.backdate_entered_at' : ', NULL AS backdate_reason, NULL AS backdate_entered_at';
         $stmt = $this->db->prepare(
             "SELECT rd.id, rd.doc_no, rd.created_at, rd.recipient_name, rd.total_qty, rd.total_value, {$cancel},
                     c.code AS consignor_code, c.name AS consignor_name, u.full_name AS user_name,

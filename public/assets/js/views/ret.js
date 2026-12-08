@@ -1,9 +1,11 @@
 import { api } from '../api.js';
-import { money, escapeHtml, fmtDate, fmtDateTime } from '../util.js';
-import { alertDialog, promptDialog } from '../dialog.js';
+import { money, escapeHtml, fmtDate, fmtDateTime, todayISO, qs } from '../util.js';
+import { alertDialog, confirmDialog, promptDialog } from '../dialog.js';
 
-export async function render(container, { user } = {}) {
+export async function render(container, { permissions = [], user } = {}) {
     const isAdmin = user?.role === 'admin';
+    // A return the staff forgot to record (admin / store manager): everything as of an earlier day.
+    const canBackdate = permissions.includes('return.backdate');
     const options = (await api.get('/consignors/options')).data;
     // No consignor until one is chosen, so goods are never returned to someone by accident.
     let consignorId = null;
@@ -108,6 +110,7 @@ export async function render(container, { user } = {}) {
         ${success ? `<div class="pill ok" style="font-size:13px;padding:8px 14px">${escapeHtml(success)}</div>` : ''}
         <div class="actions-row" style="justify-content:space-between">
           <div class="hint" style="flex:1;margin:0"><div class="dot">i</div><div>กด <b>คืนสินค้า</b> เมื่อผู้ฝากขายมาขอรับสินค้าคืน แล้วเลือกผู้ฝากและใส่จำนวนที่คืน</div></div>
+          ${canBackdate ? '<button type="button" class="btn secondary" id="btn-backdate" title="ลืมบันทึกการคืน: คืนของฝากขายทั้งหมดของผู้ฝาก ณ วันที่ที่เลือก">คืนย้อนหลัง</button>' : ''}
           <button type="button" class="btn" id="btn-open" style="font-size:15px;padding:12px 22px">+ คืนสินค้า${pending ? ` (ค้าง ${pending} รายการ)` : ''}</button>
         </div>
         <div id="rt-docs"></div>
@@ -120,6 +123,7 @@ export async function render(container, { user } = {}) {
             draw();
             container.querySelector('#sel-consignor')?.focus();
         });
+        container.querySelector('#btn-backdate')?.addEventListener('click', openBackdate);
         if (!formOpen) return;
         // Closing keeps what was entered (the «คืนสินค้า» button shows it is waiting).
         container.querySelectorAll('[data-close-form]').forEach((b) => b.addEventListener('click', () => { formOpen = false; error = null; draw(); }));
@@ -197,7 +201,7 @@ export async function render(container, { user } = {}) {
             <tbody>${docs.map((d) => `
               <tr${d.cancelled_at ? ' style="opacity:.6"' : ''}>
                 <td style="font-family:ui-monospace,monospace;font-size:12.5px">${escapeHtml(d.doc_no)}${d.cancelled_at ? '<div><span class="pill muted" style="font-size:11px">ยกเลิกแล้ว</span></div>' : ''}</td>
-                <td style="font-size:12.5px;white-space:nowrap">${fmtDateTime(d.created_at)}</td>
+                <td style="font-size:12.5px;white-space:nowrap">${d.backdate_reason ? fmtDate(d.created_at) : fmtDateTime(d.created_at)}${backdatePill(d)}</td>
                 <td>${escapeHtml(d.consignor_code)} - ${escapeHtml(d.consignor_name)}</td>
                 <td style="font-size:12.5px;max-width:320px">${escapeHtml(d.names || '')}<div class="muted">${Number(d.items)} รายการ</div>${d.cancelled_at && d.cancel_reason ? `<div class="muted" style="font-size:11.5px">เหตุผลที่ยกเลิก: ${escapeHtml(d.cancel_reason)}</div>` : ''}</td>
                 <td style="font-size:12.5px">${escapeHtml(d.recipient_name || '-')}</td>
@@ -246,10 +250,11 @@ export async function render(container, { user } = {}) {
               <button type="button" class="modal-close" data-doc-close aria-label="ปิด">✕</button>
             </div>
             <div class="modal-body">
+              ${d.backdate_reason ? `<div class="pill warn" style="margin-bottom:12px;display:block;white-space:normal">บันทึกคืนย้อนหลังเป็นวันที่ ${fmtDate(d.created_at)}${d.backdate_entered_at ? ` (บันทึกเมื่อ ${fmtDateTime(d.backdate_entered_at)})` : ''} · เหตุผล: ${escapeHtml(d.backdate_reason)}</div>` : ''}
               ${d.cancelled_at ? `<div class="error-box" style="margin-bottom:12px">ยกเลิกเมื่อ ${fmtDateTime(d.cancelled_at)}${d.cancelled_by_name ? ` โดย ${escapeHtml(d.cancelled_by_name)}` : ''} · เหตุผล: ${escapeHtml(d.cancel_reason || '-')}</div>` : ''}
               <div class="stat-row" style="margin-bottom:14px;font-size:13.5px">
                 <div><div class="muted">ผู้ฝากขาย</div><b>${escapeHtml(d.consignor_code)} - ${escapeHtml(d.consignor_name)}</b></div>
-                <div><div class="muted">วันที่คืน</div><b>${fmtDateTime(d.created_at)}</b><div class="muted">โดย ${escapeHtml(d.user_name || '-')}</div></div>
+                <div><div class="muted">วันที่คืน</div><b>${d.backdate_reason ? fmtDate(d.created_at) : fmtDateTime(d.created_at)}</b><div class="muted">โดย ${escapeHtml(d.user_name || '-')}</div></div>
                 <div><div class="muted">ผู้รับคืน</div><b>${escapeHtml(d.recipient_name || '-')}</b></div>
                 <div><div class="muted">รวม</div><b>${Number(d.total_qty)} ชิ้น · ฿ ${money(d.total_value)}</b></div>
               </div>
@@ -299,7 +304,151 @@ export async function render(container, { user } = {}) {
         drawDoc();
     }
 
+    function backdatePill(d) {
+        return d.backdate_reason
+            ? `<div><span class="pill warn" style="font-size:11px" title="เหตุผล: ${escapeHtml(d.backdate_reason)}">คืนย้อนหลัง</span></div>` : '';
+    }
+
+    // ---------------- Backdated return: everything a consignor had as of an earlier day ----------------
+
+    let bd = null; // { el, consignorId, date, reason, recipient, lines, loading, error, busy }
+
+    function yesterdayISO() {
+        const d = new Date(`${todayISO()}T00:00:00`);
+        d.setDate(d.getDate() - 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function openBackdate() {
+        bd = { el: document.createElement('div'), consignorId: null, date: yesterdayISO(), reason: '', recipient: '', lines: null, loading: false, error: null, busy: false };
+        document.body.appendChild(bd.el);
+        drawBackdate();
+    }
+
+    function closeBackdate() {
+        bd?.el.remove();
+        bd = null;
+    }
+
+    async function loadBackdate() {
+        const b = bd;
+        b.lines = null;
+        b.error = null;
+        if (!b.consignorId || !b.date) { drawBackdate(); return; }
+        b.loading = true;
+        drawBackdate();
+        const key = `${b.consignorId}|${b.date}`;
+        try {
+            const rows = (await api.get(`/returns/backdate${qs({ consignor_id: b.consignorId, date: b.date })}`)).data;
+            if (bd !== b || `${b.consignorId}|${b.date}` !== key) return;
+            b.lines = rows;
+        } catch (e) {
+            if (bd !== b) return;
+            b.error = e.message;
+        }
+        b.loading = false;
+        drawBackdate();
+    }
+
+    function drawBackdate() {
+        const b = bd;
+        const lines = b.lines || [];
+        const qty = lines.reduce((s, l) => s + Number(l.qty), 0);
+        const value = lines.reduce((s, l) => s + Number(l.qty) * Number(l.sale_price), 0);
+        const soldAfter = lines.filter((l) => Number(l.sold_after) > 0);
+        const ready = b.consignorId && b.date && b.reason.trim() && lines.length && !b.busy && !b.loading;
+        const focused = document.activeElement?.id;
+        b.el.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bd-title" style="width:900px">
+            <div class="modal-head">
+              <h2 id="bd-title">คืนสินค้าย้อนหลัง (ลืมบันทึกการคืน)</h2>
+              <button type="button" class="modal-close" data-bd-close aria-label="ปิด">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="hint" style="margin:0 0 12px"><div class="dot">i</div><div>คืน<b>สินค้าฝากขายทั้งหมด</b>ที่ผู้ฝากมีในร้าน ณ สิ้นวันที่เลือก ใบคืนจะลงวันที่นั้น · สินค้าที่รับฝากหลังวันนั้นไม่ถูกคืน · เฉพาะผู้ดูแลระบบและผู้จัดการร้าน ต้องระบุเหตุผล</div></div>
+              <div class="form-grid" style="grid-template-columns:2fr 1fr;gap:10px">
+                <label class="field">ผู้ฝากขาย *
+                  <select id="bd-consignor">
+                    <option value="" ${b.consignorId == null ? 'selected' : ''} disabled>— เลือกผู้ฝากขาย —</option>
+                    ${options.map((o) => `<option value="${o.id}" ${Number(o.id) === Number(b.consignorId) ? 'selected' : ''}>${escapeHtml(o.code)} - ${escapeHtml(o.name)}</option>`).join('')}</select>
+                </label>
+                <label class="field">วันที่คืนจริง * <input type="date" id="bd-date" value="${escapeHtml(b.date)}" max="${yesterdayISO()}"></label>
+                <label class="field" style="grid-column:span 2">เหตุผลที่บันทึกย้อนหลัง * <input id="bd-reason" maxlength="255" value="${escapeHtml(b.reason)}" placeholder="เช่น พนักงานลืมบันทึกการคืนในวันที่ผู้ฝากมารับของ"></label>
+                <label class="field" style="grid-column:span 2">ผู้รับสินค้าคืน <input id="bd-recipient" maxlength="150" value="${escapeHtml(b.recipient)}" placeholder="ชื่อผู้มารับ (ถ้าทราบ)"></label>
+              </div>
+              ${b.error ? `<div class="error-box" style="margin-top:12px">${escapeHtml(b.error)}</div>` : ''}
+              ${soldAfter.length ? `<div class="error-box" style="margin-top:12px">⚠️ มีการขายสินค้าของผู้ฝากรายนี้หลังวันที่ ${fmtDate(b.date)} (${soldAfter.map((l) => `${escapeHtml(l.name)} ${Number(l.sold_after)} ชิ้น`).join(', ')}) — ตรวจสอบว่าคืนของจริงในวันนั้นหรือไม่ ระบบจะคืนเฉพาะที่ยังคงเหลืออยู่</div>` : ''}
+              <div class="table-wrap" style="border:1px solid var(--border);border-radius:10px;margin-top:12px"><table>
+                <thead><tr><th>สินค้า</th><th class="num">ราคาขาย</th><th class="num">คงเหลือตอนนี้</th><th class="num">รับฝากหลังวันนั้น</th><th class="num">จำนวนที่คืน</th></tr></thead>
+                <tbody>${!b.consignorId ? '<tr><td colspan="5" class="empty">เลือกผู้ฝากขายและวันที่</td></tr>'
+                    : b.loading ? '<tr><td colspan="5" class="empty">กำลังโหลด...</td></tr>'
+                    : lines.map((l) => `
+                  <tr>
+                    <td>${escapeHtml(l.name)}</td>
+                    <td class="num">${money(l.sale_price)}</td>
+                    <td class="num">${Number(l.qty_stock)}</td>
+                    <td class="num">${Number(l.received_after) || '-'}</td>
+                    <td class="num"><b>${Number(l.qty)}</b></td>
+                  </tr>`).join('') || `<tr><td colspan="5" class="empty">ไม่มีสินค้าคงเหลือ ณ วันที่นี้ให้คืน</td></tr>`}
+                </tbody>
+              </table></div>
+              ${lines.length ? `<div style="margin-top:10px;font-size:13.5px;text-align:right">รวม <b>${lines.length}</b> รายการ · <b>${qty}</b> ชิ้น · มูลค่า <b>฿ ${money(value)}</b></div>` : ''}
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn secondary" data-bd-close>ปิด</button>
+              <button type="button" class="btn danger" id="bd-save" ${ready ? '' : 'disabled'}>${b.busy ? 'กำลังบันทึก...' : 'บันทึกคืนย้อนหลัง'}</button>
+            </div>
+          </div>
+        </div>`;
+        b.el.querySelectorAll('[data-bd-close]').forEach((x) => x.addEventListener('click', closeBackdate));
+        b.el.querySelector('#bd-consignor').addEventListener('change', (e) => { b.consignorId = Number(e.target.value) || null; loadBackdate(); });
+        b.el.querySelector('#bd-date').addEventListener('change', (e) => {
+            const v = e.target.value;
+            b.date = v && v <= yesterdayISO() ? v : yesterdayISO();
+            loadBackdate();
+        });
+        const save = b.el.querySelector('#bd-save');
+        b.el.querySelector('#bd-reason').addEventListener('input', (e) => {
+            b.reason = e.target.value;
+            save.disabled = !(b.consignorId && b.date && b.reason.trim() && (b.lines || []).length && !b.busy && !b.loading);
+        });
+        b.el.querySelector('#bd-recipient').addEventListener('input', (e) => { b.recipient = e.target.value; });
+        save.addEventListener('click', saveBackdate);
+        if (focused === 'bd-reason' || focused === 'bd-recipient') b.el.querySelector(`#${focused}`)?.focus();
+    }
+
+    async function saveBackdate() {
+        const b = bd;
+        const lines = b.lines || [];
+        const c = options.find((o) => Number(o.id) === Number(b.consignorId));
+        const ok = await confirmDialog(
+            `คืนสินค้าฝากขายทั้งหมดของ ${c ? `${c.code} - ${c.name}` : ''} ${lines.length} รายการ ${lines.reduce((s, l) => s + Number(l.qty), 0)} ชิ้น ลงวันที่ ${fmtDate(b.date)} · สินค้าจะถูกตัดออกจากสต๊อก`,
+            { title: 'บันทึกคืนย้อนหลัง?', okText: 'บันทึกคืนย้อนหลัง', danger: true }
+        );
+        if (!ok || bd !== b) return;
+        b.busy = true;
+        b.error = null;
+        drawBackdate();
+        try {
+            const r = (await api.post('/returns/backdate', {
+                consignor_id: b.consignorId, date: b.date, reason: b.reason.trim(), recipient_name: b.recipient.trim() || null,
+            })).data;
+            closeBackdate();
+            success = `บันทึกคืนย้อนหลังสำเร็จ: ${r.doc_no} (${Number(r.total_qty)} ชิ้น ลงวันที่ ${fmtDate(r.return_date)})`;
+            draw();
+            loadDocs();
+            if (consignorId === Number(b.consignorId)) load(); // the return form's stock list is now stale
+        } catch (e) {
+            if (bd !== b) return;
+            b.busy = false;
+            b.error = e.message;
+            drawBackdate();
+        }
+    }
+
     window.addEventListener('hashchange', closeDoc, { once: true });
+    window.addEventListener('hashchange', closeBackdate, { once: true });
 
     draw();
     loadDocs();
