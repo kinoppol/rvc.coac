@@ -17,8 +17,11 @@ class ReturnService
     ) {
     }
 
-    /** @param array<int,array{product_id:int, qty:int}> $items */
-    public function returnGoods(int $consignorId, array $items, ?string $recipientName, int $userId, ?string $ip): array
+    /**
+     * @param array<int,array{product_id:int, qty:int}> $items
+     * @param \DateTimeImmutable|null $at when the return happened (numbered and dated by it); null = now
+     */
+    public function returnGoods(int $consignorId, array $items, ?string $recipientName, int $userId, ?string $ip, ?\DateTimeImmutable $at = null): array
     {
         if (empty($items)) {
             throw new \RuntimeException('ไม่มีรายการคืนสินค้า');
@@ -30,12 +33,12 @@ class ReturnService
             $this->db->beginTransaction();
         }
         try {
-            $docNo = $this->docs->next('RT', 'return_documents', 'doc_no');
+            $docNo = $this->docs->next('RT', 'return_documents', 'doc_no', $at);
             $insDoc = $this->db->prepare(
                 'INSERT INTO return_documents (doc_no, consignor_id, user_id, recipient_name, total_qty, total_value, created_at)
-                 VALUES (?, ?, ?, ?, 0, 0, NOW())'
+                 VALUES (?, ?, ?, ?, 0, 0, COALESCE(?, NOW()))'
             );
-            $insDoc->execute([$docNo, $consignorId, $userId, $recipientName]);
+            $insDoc->execute([$docNo, $consignorId, $userId, $recipientName, $at?->format('Y-m-d H:i:s')]);
             $docId = (int) $this->db->lastInsertId();
 
             $insItem = $this->db->prepare(

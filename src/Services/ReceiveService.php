@@ -36,6 +36,15 @@ class ReceiveService
         if (empty($items)) {
             throw new \RuntimeException('ไม่มีรายการรับฝาก');
         }
+        // "Count together with the old stock": the quantity is the new total on the shelf. On the
+        // books the old stock goes back to the consignor (a return document) and the whole count
+        // is received again. Read from the raw lines: cleanItems keeps their order.
+        $countTotal = [];
+        foreach (array_values($items) as $i => $raw) {
+            if (!empty($raw['count_total'])) {
+                $countTotal[$i] = true;
+            }
+        }
         $items = ConsignRequestRepo::cleanItems($items, 500);
         if (!$this->consignors->find($consignorId)) {
             throw new \RuntimeException('ไม่พบผู้ฝากขาย');
@@ -83,6 +92,10 @@ class ReceiveService
                 $plan['charged_total'], $plan['waived_count'], $plan['waived_total'], $atSql,
             ]);
             $docId = (int) $this->db->lastInsertId();
+
+            // Lines counted together with the old stock: hand the old stock back first (at the
+            // listing's current price, before any reprice below), then receive the full count.
+            $recount = $this->returnForRecount($consignorId, $items, $existing, $countTotal, $docNo, $at, $userId, $ip);
 
             $insItem = $this->db->prepare(
                 'INSERT INTO receive_items
@@ -168,14 +181,52 @@ class ReceiveService
 
             $this->audit->log('receive_documents', $docId, 'create', null, [
                 'doc_no' => $docNo, 'total_qty' => $totalQty, 'total_value' => round($totalValue, 2),
-            ] + ($receiveDate !== null ? ['backdated_to' => $receiveDate] : []), $userId, $ip);
+            ] + ($receiveDate !== null ? ['backdated_to' => $receiveDate] : [])
+              + ($recount !== null ? ['recount_return_doc' => $recount['doc_no']] : []), $userId, $ip);
 
             $this->db->commit();
-            return ['id' => $docId, 'doc_no' => $docNo, 'total_qty' => $totalQty, 'total_value' => round($totalValue, 2), 'listing_fee_plan' => $plan];
+            return ['id' => $docId, 'doc_no' => $docNo, 'total_qty' => $totalQty, 'total_value' => round($totalValue, 2), 'listing_fee_plan' => $plan,
+                'return_doc_no' => $recount['doc_no'] ?? null, 'return_qty' => $recount['total_qty'] ?? 0];
         } catch (\Throwable $e) {
             $this->db->rollBack();
             throw $e;
         }
+    }
+
+    /**
+     * For the lines marked "count together with the old stock": one return document taking each
+     * listing's current stock back to the consignor, dated with the receive. Null when none of
+     * the marked lines has stock to return. Runs inside receive()'s transaction.
+     * @param array<int,int> $existing item index => product id
+     * @param array<int,true> $countTotal item index => marked
+     */
+    private function returnForRecount(int $consignorId, array $items, array $existing, array $countTotal, string $docNo, \DateTimeImmutable $at, int $userId, ?string $ip): ?array
+    {
+        $lines = [];
+        $lock = $this->db->prepare('SELECT name, qty_stock FROM products WHERE id = ? FOR UPDATE');
+        foreach ($countTotal as $i => $_) {
+            if (!isset($existing[$i])) {
+                continue; // a new listing: nothing old to count with
+            }
+            $productId = $existing[$i];
+            if (isset($lines[$productId])) {
+                throw new \RuntimeException('รายการที่ ' . ($i + 1) . ' (' . $items[$i]['name'] . '): มีสินค้าเดิมนี้ที่ติ๊กนับรวมซ้ำในใบเดียวกัน ให้รวมเป็นรายการเดียว');
+            }
+            $lock->execute([$productId]);
+            $p = $lock->fetch();
+            $stock = (int) $p['qty_stock'];
+            if ($stock < 0) {
+                throw new \RuntimeException('รายการที่ ' . ($i + 1) . ' (' . $p['name'] . "): สต๊อกเดิมติดลบ ({$stock}) นับรวมไม่ได้ ให้ปรับยอดสต๊อกก่อน หรือไม่ต้องติ๊กนับรวม");
+            }
+            if ($stock > 0) {
+                $lines[$productId] = ['product_id' => $productId, 'qty' => $stock];
+            }
+        }
+        if (!$lines) {
+            return null;
+        }
+        return (new ReturnService($this->db, $this->products, $this->docs, $this->audit))
+            ->returnGoods($consignorId, array_values($lines), mb_substr("นับรวมรับฝากใหม่ ตามใบ {$docNo}", 0, 150), $userId, $ip, $at);
     }
 
     /** Recent receive documents (newest first), optionally matching a doc no., consignor or product name. */

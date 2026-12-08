@@ -226,6 +226,10 @@ export async function render(container, { permissions = [], user } = {}) {
             cart[Number(inp.dataset.reprice)].reprice = inp.checked;
             draw();
         }));
+        container.querySelectorAll('[data-count-total]').forEach((inp) => inp.addEventListener('change', () => {
+            cart[Number(inp.dataset.countTotal)].count_total = inp.checked;
+            draw();
+        }));
         container.querySelectorAll('[data-mfg]').forEach((inp) => inp.addEventListener('change', () => {
             cart[Number(inp.dataset.mfg)].mfg_date = inp.value || null;
         }));
@@ -344,16 +348,31 @@ export async function render(container, { permissions = [], user } = {}) {
         cart.forEach((it) => { it.existing = res.data[it.name.trim()] || null; });
         if (formOpen) draw();
     }
+    // The listing a line adds to (same price, or the one it reprices); null = a new listing.
+    const topUpTarget = (it) => sameCost(it) || repriceTarget(it);
+    // "Count together": the quantity is the new total. On the books the old stock is returned
+    // and the whole count received again (the server does both).
+    const countsTotal = (it) => !!(it.count_total && topUpTarget(it));
+    function countTotalHtml(it, i) {
+        const r = topUpTarget(it);
+        if (!r) return '';
+        const stock = Number(r.qty_stock);
+        return `<label style="display:flex;gap:6px;align-items:flex-start;font-size:11.5px;margin-top:2px;font-weight:normal">
+            <input type="checkbox" data-count-total="${i}" ${it.count_total ? 'checked' : ''}>
+            <span>${it.count_total
+                ? `<b>นับยอดนี้รวมกับสินค้าเดิม</b> — จำนวน ${it.qty} ชิ้นคือยอดรวมบนชั้น ระบบจะบันทึกคืนของเดิม ${Math.max(stock, 0)} ชิ้น แล้วรับฝากใหม่ ${it.qty} ชิ้น${stock < 0 ? ' <span style="color:var(--danger)">(สต๊อกเดิมติดลบ นับรวมไม่ได้)</span>' : ''}`
+                : 'นับยอดนี้รวมกับสินค้าเดิม (ติ๊กเมื่อจำนวนที่กรอกคือยอดรวมทั้งของเก่าและของใหม่)'}</span></label>`;
+    }
     function existingHtml(it, i) {
         if (!it.existing?.length) return '<div class="muted" style="font-size:11.5px">รายการใหม่</div>';
         const same = sameCost(it);
-        if (same) return `<div class="muted" style="font-size:11.5px">เติมสต๊อกรายการเดิม (คงเหลือ ${Number(same.qty_stock)})</div>`;
+        if (same) return `<div class="muted" style="font-size:11.5px">${it.count_total ? 'รายการเดิม' : 'เติมสต๊อกรายการเดิม'} (คงเหลือ ${Number(same.qty_stock)})</div>${countTotalHtml(it, i)}`;
         const r = it.existing[0];
         return `<label style="display:flex;gap:6px;align-items:flex-start;font-size:11.5px;margin-top:2px;font-weight:normal">
             <input type="checkbox" data-reprice="${i}" ${it.reprice !== false ? 'checked' : ''}>
             <span>${it.reprice !== false
                 ? `ปรับราคาสินค้าเดิม ผู้ฝากได้ ฿${money(r.cost_price)} → ฿${money(it.cost_price)} · ขาย ฿${money(r.sale_price)} → ฿${money(it.price)} (ของเดิมที่เหลือ ${Number(r.qty_stock)} ชิ้นใช้ราคาใหม่ด้วย)`
-                : `สร้างเป็นรายการใหม่ (ราคาเดิม ฿${money(r.cost_price)} ต่างกัน) — ติ๊กเพื่อปรับราคาสินค้าเดิมแทน`}</span></label>`;
+                : `สร้างเป็นรายการใหม่ (ราคาเดิม ฿${money(r.cost_price)} ต่างกัน) — ติ๊กเพื่อปรับราคาสินค้าเดิมแทน`}</span></label>${countTotalHtml(it, i)}`;
     }
 
     async function loadRequest(id) {
@@ -446,9 +465,10 @@ export async function render(container, { permissions = [], user } = {}) {
                 consignor_id: consignorId,
                 request_id: loaded?.id ?? null,
                 receive_date: canBackdate ? receiveDate : null,
-                items: cart.map((i) => ({ name: i.name, cost_price: i.cost_price, qty: i.qty, barcode: i.barcode, mfg_date: i.mfg_date, expiry_date: i.expiry_date, update_product_id: repriceTarget(i)?.id ?? null })),
+                items: cart.map((i) => ({ name: i.name, cost_price: i.cost_price, qty: i.qty, barcode: i.barcode, mfg_date: i.mfg_date, expiry_date: i.expiry_date, update_product_id: repriceTarget(i)?.id ?? null, count_total: countsTotal(i) })),
             });
-            success = `บันทึกใบรับฝากสำเร็จ: ${result.data.doc_no}${loaded ? ` (จากคำขอ ${loaded.request_no})` : ''}`;
+            success = `บันทึกใบรับฝากสำเร็จ: ${result.data.doc_no}${loaded ? ` (จากคำขอ ${loaded.request_no})` : ''}`
+                + (result.data.return_doc_no ? ` · คืนของเดิม ${Number(result.data.return_qty)} ชิ้นเพื่อนับรวม: ${result.data.return_doc_no}` : '');
             cart = [];
             loaded = null;
             error = null;
