@@ -517,7 +517,8 @@ tr.pos-saved .pos-reason { color: var(--ok); }
 .th-sort.on .th-arrow { opacity: 1; color: var(--pri); }
 
 /* ---- Stock count: phone mode (views/count-mobile.js) ---- */
-html:has(body.mc-open), body.mc-open { overflow: hidden; }
+body.mc-open { overflow: hidden; }
+html:has(body.mc-open) { overflow: hidden; } /* separate rule: older browsers drop a whole rule with :has() */
 body.mc-open > :not(.mc) { display: none !important; }
 .mc { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); color: var(--text); width: 100%; height: 100%; padding-bottom: env(safe-area-inset-bottom); }
 .mc:fullscreen { width: 100vw; height: 100vh; }
