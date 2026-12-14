@@ -18,9 +18,9 @@ use App\Services\SettingsService;
 class OaConfig
 {
     private const DEFAULTS = [
-        'authorize_url' => 'http://workspace.rvc.ac.th/oa/index.php',
-        'verify_url' => 'http://workspace.rvc.ac.th/oa/api/verify_token.php',
-        'users_url' => 'http://workspace.rvc.ac.th/oa/api/users.php',
+        'authorize_url' => 'https://workspace.rvc.ac.th/oa/index.php',
+        'verify_url' => 'https://workspace.rvc.ac.th/oa/api/verify_token.php',
+        'users_url' => 'https://workspace.rvc.ac.th/oa/api/users.php',
         'client_id' => 'cl_8edfa15f2a',
         'client_secret' => '',
         'redirect_uri' => 'https://coac.rvc.ac.th/web/auth/callback',

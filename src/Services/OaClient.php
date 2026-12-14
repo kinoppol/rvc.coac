@@ -91,8 +91,34 @@ class OaClient
         throw $last;
     }
 
-    /** @return array{0: int, 1: ?array} */
-    private function send(string $method, string $url, array $opts): array
+    /**
+     * Sends one request. RVC-ONE sits behind Cloudflare, which answers plain
+     * http with a 301 to https; when that is all a redirect does (same host,
+     * http → https) the request is sent again to the https URL, keeping the
+     * method, body and credentials. Any other redirect is not followed.
+     *
+     * @return array{0: int, 1: ?array}
+     */
+    private function send(string $method, string $url, array $opts, bool $retried = false): array
+    {
+        [$status, $raw, $location] = $this->request($method, $url, $opts);
+        if (!$retried && in_array($status, [301, 302, 307, 308], true) && $this->isHttpsUpgrade($url, $location)) {
+            return $this->send($method, $location, $opts, true);
+        }
+        $data = json_decode((string) $raw, true);
+        return [$status, is_array($data) ? $data : null];
+    }
+
+    private function isHttpsUpgrade(string $from, string $to): bool
+    {
+        $a = parse_url($from);
+        $b = parse_url($to);
+        return ($a['scheme'] ?? '') === 'http' && ($b['scheme'] ?? '') === 'https'
+            && strcasecmp((string) ($a['host'] ?? ''), (string) ($b['host'] ?? '')) === 0;
+    }
+
+    /** @return array{0: int, 1: string, 2: string} [status, body, redirect url] */
+    private function request(string $method, string $url, array $opts): array
     {
         $timeout = (int) OaConfig::get('timeout');
         $ch = curl_init($url);
@@ -108,13 +134,14 @@ class OaClient
         }
         $raw = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $location = (string) curl_getinfo($ch, CURLINFO_REDIRECT_URL);
         $errno = curl_errno($ch);
+        $error = curl_error($ch);
         curl_close($ch);
 
         if ($raw === false || $errno !== 0) {
-            throw new OaApiException('เชื่อมต่อ RVC-ONE ไม่สำเร็จ (curl error ' . $errno . ')', 0, 'network');
+            throw new OaApiException('เชื่อมต่อ RVC-ONE ไม่สำเร็จ (curl error ' . $errno . ': ' . $error . ')', 0, 'network');
         }
-        $data = json_decode((string) $raw, true);
-        return [$status, is_array($data) ? $data : null];
+        return [$status, (string) $raw, $location];
     }
 }

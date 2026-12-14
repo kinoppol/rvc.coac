@@ -17,9 +17,9 @@ return [
     // RVC-ONE (SSO + user-sync API). Every key is optional: missing ones use the
     // values registered for this app (see src/Support/OaConfig.php).
     'oa' => [
-        // 'authorize_url' => 'http://workspace.rvc.ac.th/oa/index.php',
-        // 'verify_url'    => 'http://workspace.rvc.ac.th/oa/api/verify_token.php',
-        // 'users_url'     => 'http://workspace.rvc.ac.th/oa/api/users.php',
+        // 'authorize_url' => 'https://workspace.rvc.ac.th/oa/index.php',
+        // 'verify_url'    => 'https://workspace.rvc.ac.th/oa/api/verify_token.php',
+        // 'users_url'     => 'https://workspace.rvc.ac.th/oa/api/users.php',
         // 'client_id'     => 'cl_8edfa15f2a',
         // 'redirect_uri'  => 'https://coac.rvc.ac.th/web/auth/callback',
         'client_secret' => '', // or set env OA_CLIENT_SECRET (takes precedence). Never commit it.
