@@ -44,6 +44,7 @@ const TABS = [
     { key: 'migrations', label: 'ฐานข้อมูล (Migrations)', perm: 'migrations.manage', view: 'migrations' },
     { key: 'backup', label: 'แบ็คอัพและกู้คืน', perm: 'migrations.manage', view: 'backup' },
     { key: 'security', label: 'ตรวจสอบความปลอดภัย', perm: 'migrations.manage', view: 'security' },
+    { key: 'update', label: 'อัปเดตระบบ', perm: 'migrations.manage', admin: true, view: 'update' },
 ];
 
 export async function render(page, { user, permissions, params = {} }) {

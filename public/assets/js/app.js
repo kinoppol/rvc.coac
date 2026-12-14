@@ -14,7 +14,7 @@ const ROUTE_PERMS = {
     dashboard: 'dashboard.view', sales: 'sales.create', receive: 'receive.create',
     ret: 'return.create', count: 'stockcount.create', consignors: 'consignors.view',
     passbook: 'passbook.view', withdraw: 'withdraw.create', holds: 'hold.manage', reports: 'reports.view',
-    settings: 'settings.view', migrations: 'migrations.manage', security: 'migrations.manage', backup: 'migrations.manage', devices: 'devices.manage', audit: 'audit.view',
+    settings: 'settings.view', migrations: 'migrations.manage', security: 'migrations.manage', backup: 'migrations.manage', update: 'migrations.manage', devices: 'devices.manage', audit: 'audit.view',
     ai: 'ai.manage', purchase: 'purchase.create', reorder: 'purchase.create', suppliers: 'purchase.create', inventory: 'reports.view', aiusage: 'ai.usage',
     posimport: 'sales.import', drawer: 'sales.create', mysales: 'sales.create', saleedits: 'sales.edit.approve', wages: 'wages.manage', capital: 'capital.manage', closing: 'closing.submit',
     monthclose: 'reports.view', promos: 'reports.view',
@@ -23,7 +23,7 @@ const ROUTE_PERMS = {
 };
 
 // Pages that are tabs of ตั้งค่าระบบ (views/settings.js) rather than menu items of their own.
-const SETTINGS_TABS = ['ai', 'migrations', 'backup', 'security'];
+const SETTINGS_TABS = ['ai', 'migrations', 'backup', 'security', 'update'];
 // Pages that are tabs of แอป Android (views/android.js): the phone app and the POS devices.
 const ANDROID_TABS = ['mobileapp', 'devices'];
 

@@ -26,6 +26,7 @@ use App\Controllers\MobileController;
 use App\Controllers\MemberController;
 use App\Controllers\MigrationsController;
 use App\Controllers\SecurityController;
+use App\Controllers\SelfUpdateController;
 use App\Controllers\MyConsignorController;
 use App\Controllers\OaAdminController;
 use App\Controllers\PerfController;
@@ -733,6 +734,14 @@ $app->group('/api', function ($group) {
     $group->post('/admin/security/quarantine/{id}/restore', [SecurityController::class, 'restore'])
         ->add(new RoleGuard('migrations.manage'));
     $group->post('/admin/security/quarantine/{id}/delete', [SecurityController::class, 'destroy'])
+        ->add(new RoleGuard('migrations.manage'));
+
+    // อัปเดตระบบจาก git (fetch + reset --hard) — admins only; migrations stay a manual step.
+    $group->get('/admin/update', [SelfUpdateController::class, 'index'])
+        ->add(new RoleGuard('migrations.manage'));
+    $group->post('/admin/update/check', [SelfUpdateController::class, 'check'])
+        ->add(new RoleGuard('migrations.manage'));
+    $group->post('/admin/update/run', [SelfUpdateController::class, 'run'])
         ->add(new RoleGuard('migrations.manage'));
 
     $group->get('/admin/backups', [BackupController::class, 'index'])

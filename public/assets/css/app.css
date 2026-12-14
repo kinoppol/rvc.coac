@@ -1361,3 +1361,28 @@ body.tablet-mode .kpi .value { font-size: 26px; }
 .sv-dim { opacity: .35; }
 .sv-empty-note { flex: 1 1 100%; text-align: center; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .sv-seg, .sv-rows li { transition: none; } }
+
+/* ภาพเคลื่อนไหวระหว่างงานที่ใช้เวลานาน (busy.js): อัปเดตระบบจาก git ฯลฯ */
+.busy-overlay { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: rgba(15,23,42,.55); backdrop-filter: blur(4px); animation: busy-in .2s ease-out; }
+.busy-overlay[hidden] { display: none; }
+.busy-box { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 20px; padding: 28px 32px; width: min(440px, 90vw); text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.busy-spin { width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 50%; border: 5px solid var(--border); border-top-color: var(--pri); animation: busy-spin .9s linear infinite; }
+.busy-title { font-size: 1.15rem; font-weight: 700; margin: 0 0 6px; }
+.busy-step { min-height: 1.5em; color: var(--muted); transition: opacity .3s; }
+.busy-step.is-fading { opacity: 0; }
+.busy-steps { list-style: none; padding: 0; margin: 14px 0 0; text-align: left; font-size: 13px; color: var(--muted); }
+.busy-steps li { padding: 2px 0 2px 22px; position: relative; }
+.busy-steps li::before { content: "○"; position: absolute; left: 2px; }
+.busy-steps li.done { color: var(--ok); }
+.busy-steps li.done::before { content: "✓"; }
+.busy-steps li.now { color: var(--text); font-weight: 600; }
+.busy-steps li.now::before { content: "●"; color: var(--pri); animation: busy-blink 1s ease-in-out infinite; }
+.busy-bar { height: 6px; border-radius: 99px; background: var(--border); overflow: hidden; margin: 16px 0 10px; }
+.busy-bar::before { content: ""; display: block; height: 100%; width: 40%; border-radius: inherit; background: linear-gradient(90deg, var(--pri), var(--violet)); animation: busy-bar 1.4s ease-in-out infinite; }
+.busy-meta { font-size: .85rem; color: var(--muted); }
+.busy-warn { font-size: .85rem; color: var(--amber); margin-top: 8px; }
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+@keyframes busy-bar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@keyframes busy-in { from { opacity: 0; } }
+@keyframes busy-blink { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .busy-spin, .busy-bar::before { animation-duration: 3s; } .busy-overlay, .busy-steps li.now::before { animation: none; } }
