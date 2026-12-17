@@ -443,11 +443,19 @@ export async function render(container, { user, permissions = [] } = {}) {
         if (!dr) return '<div class="muted">ไม่ได้ระบุเงินในลิ้นชัก — กรอกเงินที่ส่งวิทยาลัยด้านล่าง</div>' + sendFormHtml(m);
         const base = dr.counted_cash ?? dr.should_have;
         const sentTo = (m.editing ? m.form.sent_to : c?.sent_to) || m.defaults?.sent_to || 'วิทยาลัย';
+        const bullet = (t, v) => line(`<span class="muted" style="font-size:12.5px">&nbsp;&nbsp;&nbsp;• ${t}</span>`, `<span class="muted" style="font-size:12.5px">฿ ${money(v)}</span>`);
+        const bought = m.purchases.rows.filter((p) => p.from_drawer);
+        const gap = dr.counted_cash !== null ? Math.round((dr.counted_cash - dr.should_have) * 100) / 100 : 0;
         return `
           <table class="cl-t"><tbody>
+            ${line('เงินก่อนปิดร้าน (ข้อ 1.1)', `฿ ${money(dr.opening_cash + f.cash_sales)}`)}
+            ${line('หัก ค่าซื้อสินค้าเข้าร้านที่ใช้เงินในลิ้นชัก (ข้อ 3.3 / 3.4.1)', `฿ ${money(f.purchase_out)}`)}
+            ${bought.map((p) => bullet(`${escapeHtml(p.supplier_name || '-')} ${escapeHtml(p.doc_no)}`, p.total)).join('')}
+            ${line('ยอดเงินที่ควรมีในลิ้นชัก', `฿ ${money(dr.should_have)}`)}
             ${line(`เงินในลิ้นชัก (ข้อ 1.3)${dr.counted_cash === null ? ' <span class="muted" style="font-size:12px">(ยังไม่ได้นับ ใช้ยอดที่ควรมี)</span>' : ''}`, `฿ ${money(base)}`)}
+            ${Math.abs(gap) >= 0.005 ? line(`<span class="muted" style="font-size:12.5px">&nbsp;&nbsp;&nbsp;ส่วนต่างจากยอดที่ควรมี (ดูข้อ 5)</span>`, `<span style="color:var(--bad);font-size:12.5px">${signed(gap)}</span>`) : ''}
             ${line('หัก ค่าใช้จ่ายหลังนับปิดยอด (ข้อ 3.4.2)', `฿ ${money(m.expenses.drawer_after)}`)}
-            ${afterPayLines(m).map(([t, v]) => line(`<span class="muted" style="font-size:12.5px">&nbsp;&nbsp;&nbsp;• ${t}</span>`, `<span class="muted" style="font-size:12.5px">฿ ${money(v)}</span>`)).join('')}
+            ${afterPayLines(m).map(([t, v]) => bullet(t, v)).join('')}
             ${line('<b>4.1 เงินสดคงเหลือ</b>', `<b>฿ ${money(dr.after_pay)}</b>`)}
             ${line(`4.2 เก็บไว้ในลิ้นชักเป็นเงินทอนวันถัดไป${m.editing ? `<div class="no-print" style="margin-top:4px"><input data-f="float_kept" type="number" min="0" step="0.25" value="${escapeHtml(m.form.float_kept)}" style="width:130px;text-align:right">
                 <span class="muted" style="font-size:11.5px">ค่าเริ่มต้น ฿${money(m.defaults?.float ?? 1500)} หรือเท่าที่มี</span></div>` : ''}`,

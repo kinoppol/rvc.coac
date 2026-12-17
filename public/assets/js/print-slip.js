@@ -580,7 +580,12 @@ export function printClosingReport(r, { weekday, status, send }) {
     const sent = send.cash_sent !== undefined && send.cash_sent !== null && send.cash_sent !== '';
     const summary = box('4. สรุป', `
         ${dr ? `
+          ${row('เงินก่อนปิดร้าน (ข้อ 1.1)', n(dr.opening_cash + f.cash_sales))}
+          ${row('หัก ค่าซื้อสินค้าเข้าร้านที่ใช้เงินในลิ้นชัก (ข้อ 3.3 / 3.4.1)', n(f.purchase_out))}
+          ${r.purchases.rows.filter((p) => p.from_drawer).map((p) => row(`<span class="muted">&nbsp;&nbsp;• ${escapeHtml(p.supplier_name || '-')} ${escapeHtml(p.doc_no)}</span>`, n(p.total))).join('')}
+          ${row('ยอดเงินที่ควรมีในลิ้นชัก', n(dr.should_have))}
           ${row(`เงินในลิ้นชัก (ข้อ 1.3)${dr.counted_cash === null ? ' — ยังไม่ได้นับ ใช้ยอดที่ควรมี' : ''}`, n(dr.counted_cash ?? dr.should_have))}
+          ${dr.counted_cash !== null && Math.abs(dr.counted_cash - dr.should_have) >= 0.005 ? row('&nbsp;&nbsp;ส่วนต่างจากยอดที่ควรมี (ดูข้อ 5)', os(dr.counted_cash - dr.should_have)) : ''}
           ${row('หัก ค่าใช้จ่ายหลังนับปิดยอด (ข้อ 3.4.2)', n(ex.drawer_after))}
           ${row('4.1 เงินสดคงเหลือ', n(dr.after_pay), 'sub')}
           ${row('4.2 เก็บไว้ในลิ้นชักเป็นเงินทอนวันถัดไป', n(send.float_kept ?? f.float_kept))}` : ''}
