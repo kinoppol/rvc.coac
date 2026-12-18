@@ -29,6 +29,10 @@ class ReceiptExtractor
       ถ้าใบเสร็จไม่มีบาร์โค้ด ให้ใช้ "รหัสสินค้า" ของร้านค้าแทน (ห้ามใช้ลำดับ จำนวน หรือรหัส ภ.พ./VAT)
     - product_name คือชื่อสินค้าสำหรับขายแยกชิ้น (ตัดส่วนบอกจำนวนในแพ็คออก เช่น "เมล็ดทานตะวัน 15 ก.X12" → "เมล็ดทานตะวัน 15 ก.")
     - ปี พ.ศ. ให้แปลงเป็น ค.ศ. (ลบ 543) วันที่ใช้รูปแบบ YYYY-MM-DD
+    - ชื่อสินค้าต้องคัดลอกตามที่พิมพ์ ห้ามเดาหรือแต่งชื่อ ยี่ห้อ รส สี และขนาดต้องตรงตามใบเสร็จทุกตัวอักษร (เช่น รสต้มยำกุ้ง กับ รสส้มตำกุ้ง เป็นคนละสินค้า)
+      ถ้าอ่านชื่อไม่ออกทั้งหมดหรือบางส่วน ให้ใส่ส่วนที่อ่านได้ ตามด้วย "(?)" ใน name และแจ้งใน warnings ว่าบรรทัดใดอ่านไม่ชัด ห้ามใส่ชื่อแทนเช่น "สินค้า" หรือเลขลำดับ
+    - pack_size ต้องตรงกับจำนวนชิ้นย่อยที่พิมพ์ แม้ชื่อจะอ่านไม่ชัด เช่น "204 ก. (17 ก. x 12)" = 12, "x 12 ชิ้น" = 12, "5+5 ชิ้น" = 10
+      ถ้าราคาต่อหน่วยสูงกว่าราคาที่ขายแยกชิ้นได้มาก แปลว่าซื้อเป็นแพ็ค/ถุง/กล่อง ให้ใส่ pack_size ให้ถูก
     - ตัวเลขที่อ่านไม่ชัดให้ใส่ค่าที่น่าจะถูกที่สุด และบันทึกไว้ใน warnings
     - ตรวจผลรวมราคาทุกบรรทัดเทียบกับยอดสุทธิที่พิมพ์ในใบเสร็จ ถ้าไม่ตรงให้แจ้งใน warnings
     - unit_price/line_total ใส่ตามที่พิมพ์ (แม้ยังไม่รวม VAT) และใส่ยอด VAT ใน vat ระบบจะบวก VAT เข้าราคาทุนให้เอง
@@ -87,13 +91,31 @@ class ReceiptExtractor
     /** Pack size written into a product name, e.g. "…15 ก.X12" → 12, "…56ก*6" → 6. */
     public const PACK_PATTERN = '/\s*(?|[xX×*]\s*(\d{1,3})|(\d{1,3})\s*(?:กล่อง|ขวด|ซอง|กระป๋อง|ชิ้น|ถุง|ห่อ))\s*$/u';
 
+    /**
+     * The pack count at the end of a name: "X12", "x 12 ชิ้น", "*6", "6 ซอง", "5+5 ชิ้น", "4+1".
+     * A bare number ("…204 ก.", "…150") is a size, not a count, so it needs an "x" or a unit word.
+     */
+    private const PACK_TAIL_PATTERN = '/\s*(?:([xX×*])\s*)?(\d{1,3})(?:\s*\+\s*(\d{1,3}))?\s*(กล่อง|ขวด|ซอง|กระป๋อง|ชิ้น|ถุง|ห่อ|แท่ง|แผง|ถ้วย)?\s*$/u';
+
+    /** "204 ก. (17 ก. x 12)": the pieces are given in brackets after the pack's own size. */
+    private const PACK_BRACKET_PATTERN = '/\s*\(\s*[\d.]+\s*(?:ก\.?|กรัม|g|มล\.?|ml)\s*[xX×*]\s*(\d{1,3})\s*\)\s*$/u';
+
     /** @return array{0:string,1:int} [per-piece name, pack size] */
     public static function splitPack(string $name): array
     {
-        if (preg_match(self::PACK_PATTERN, $name, $m) && (int) $m[1] > 1) {
-            return [rtrim(preg_replace(self::PACK_PATTERN, '', $name), ' -/'), (int) $m[1]];
+        // The reader's notes ("(?)", "(รสอ่านไม่ชัด)") come last and would hide the pack count before them.
+        $clean = PurchaseMatchCheck::stripNotes($name);
+        if (preg_match(self::PACK_BRACKET_PATTERN, $clean, $m) && (int) $m[1] > 1) {
+            return [rtrim(preg_replace(self::PACK_BRACKET_PATTERN, '', $clean), ' -/'), (int) $m[1]];
         }
-        return [$name, 1];
+        if (preg_match(self::PACK_TAIL_PATTERN, $clean, $m) && ($m[1] !== '' || ($m[4] ?? '') !== '')) {
+            $pack = (int) $m[2] + (int) ($m[3] ?? 0);
+            $rest = rtrim(preg_replace(self::PACK_TAIL_PATTERN, '', $clean), ' -/');
+            if ($pack > 1 && $rest !== '') {
+                return [$rest, min($pack, 1000)];
+            }
+        }
+        return [$clean === '' ? $name : $clean, 1];
     }
 
     /**
@@ -190,6 +212,7 @@ class ReceiptExtractor
         $str = fn ($v) => ($v === null || strtolower(trim((string) $v)) === 'null') ? '' : trim((string) $v);
 
         $items = [];
+        $unclear = [];
         foreach ((array) ($d['items'] ?? []) as $it) {
             if (!is_array($it) || $str($it['name'] ?? '') === '') {
                 continue;
@@ -210,9 +233,12 @@ class ReceiptExtractor
             $pack = (int) round($num($it['pack_size'] ?? 0));
             // A model often answers pack_size = 1 even when the name says "x 36"; trust the name then.
             $pack = $pack > 1 ? min($pack, 1000) : $guessPack;
-            $productName = $str($it['product_name'] ?? '');
+            $productName = PurchaseMatchCheck::stripNotes($str($it['product_name'] ?? ''));
             if ($productName === '') {
-                $productName = $pack > 1 ? $guessName : $name;
+                $productName = $pack > 1 ? $guessName : PurchaseMatchCheck::stripNotes($name);
+            }
+            if (PurchaseMatchCheck::unclear($name)) {
+                $unclear[] = $name;
             }
             $type = $str($it['item_type'] ?? '');
             $item = [
@@ -245,6 +271,10 @@ class ReceiptExtractor
         }
 
         $warnings = array_values(array_filter(array_map($str, (array) ($d['warnings'] ?? []))));
+        if ($unclear) {
+            $warnings[] = sprintf('อ่านชื่อสินค้าไม่ชัด %d รายการ (%s) — ตรวจกับใบเสร็จและเลือกสินค้าเดิมให้ถูกก่อนบันทึก',
+                count($unclear), implode(', ', array_map(fn ($n) => mb_substr($n, 0, 40), array_slice($unclear, 0, 5))) . (count($unclear) > 5 ? ' …' : ''));
+        }
         $sum = round(array_sum(array_column($items, 'line_total')), 2);
         $discount = self::billDiscount(round(abs($num($d['discount'] ?? 0)), 2), $items);
         $total = round($num($d['total'] ?? 0), 2);

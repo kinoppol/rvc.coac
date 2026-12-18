@@ -324,7 +324,12 @@ class AiToolbox
         $draft = $this->formDraft($name, $args);
         $preview = $this->purchaseService()->preview($draft['items']);
         $rows = [];
+        $lineWarnings = [];
         foreach ($draft['items'] as $i => $it) {
+            // Checks of each line (unreadable name, flavour/size not matching, cost per piece far off, maybe a duplicate).
+            foreach ((array) ($preview[$i]['warnings'] ?? []) as $w) {
+                $lineWarnings[] = sprintf('รายการที่ %d %s: %s', $i + 1, mb_substr((string) $it['name'], 0, 50), $w);
+            }
             $match = $preview[$i]['match'] ?? null;
             $isSupply = ($preview[$i]['item_type'] ?? 'stock') === 'supply';
             $rows[] = [
@@ -340,6 +345,7 @@ class AiToolbox
                 // Restocking keeps the product's current sale price; a new product takes the given or suggested one.
                 'sale_price' => $isSupply ? null : ($match ? $match['sale_price'] : ($it['sale_price'] ?? $preview[$i]['suggested_price'] ?? 0)),
                 'status' => $isSupply ? 'ใช้ในกิจการ' : ($match ? 'เติมสต๊อก' : 'สินค้าใหม่'),
+                'warnings' => (array) ($preview[$i]['warnings'] ?? []),
             ];
         }
         return [
@@ -348,7 +354,7 @@ class AiToolbox
             'subtotal' => round(array_sum(array_column($draft['items'], 'line_total')), 2),
             'discount' => $draft['discount'],
             'total' => $draft['total'],
-            'warnings' => $draft['warnings'],
+            'warnings' => array_values(array_merge($lineWarnings, (array) $draft['warnings'])),
             'photo_count' => count($this->photos),
         ];
     }

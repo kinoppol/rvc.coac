@@ -87,6 +87,11 @@ export async function render(container, { user, params } = {}) {
         const hintBefore = it.prevSupply;
         it.prevSupply = p.previous_type === 'supply';
         it.match = p.match;
+        // Checks of this line (unreadable name, flavour/size not matching, cost far off) and look-alike products.
+        const checksBefore = JSON.stringify([it.checks || [], (it.candidates || []).map((c) => c.product_id)]);
+        it.checks = p.warnings || [];
+        it.candidates = p.candidates || [];
+        const checksChanged = checksBefore !== JSON.stringify([it.checks, it.candidates.map((c) => c.product_id)]);
         // A known pack barcode fills in how many pieces the pack holds.
         const packFilled = !it.packFixed && p.pack_size > 1 && Number(it.pack_size) <= 1;
         if (packFilled) it.pack_size = p.pack_size;
@@ -95,7 +100,14 @@ export async function render(container, { user, params } = {}) {
         // only a new product gets a preset or suggested one.
         if (!it.priceTouched && !it.promo) it.sale_price = (p.match ? it.suggested : it.presetPrice || it.suggested) || 0;
         if (it.promo && !(Number(it.regular_price) > 0)) it.regular_price = it.suggested || 0;
-        return hintBefore !== it.prevSupply || packFilled;
+        return hintBefore !== it.prevSupply || packFilled || checksChanged;
+    }
+
+    /** The line's checks from the server, shown under its status (each one is worth a look before saving). */
+    function checksHtml(it) {
+        if (!it.checks?.length) return '';
+        return `<ul class="pc-line-checks" style="margin:4px 0 0;padding-left:16px;max-width:220px;font-size:11.5px;color:var(--warn)">
+          ${it.checks.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`;
     }
 
     try {
@@ -693,8 +705,13 @@ export async function render(container, { user, params } = {}) {
               <button type="button" class="link-btn" data-unnew style="margin-left:6px">ยกเลิก</button>`;
         }
         if (!it.match) {
+            const cands = it.candidates || [];
             return `<span class="pill warn" title="ไม่พบในสต๊อก จะสร้างเป็นสินค้าใหม่">สินค้าใหม่</span>
-              <button type="button" class="link-btn" data-pick title="เลือกสินค้าที่มีอยู่แล้ว เช่น ที่เคยขายหรือนำเข้ายอดขายไว้ก่อน">จับคู่สินค้าเดิม</button>`;
+              <button type="button" class="link-btn" data-pick title="เลือกสินค้าที่มีอยู่แล้ว เช่น ที่เคยขายหรือนำเข้ายอดขายไว้ก่อน">จับคู่สินค้าเดิม</button>
+              ${cands.length ? `<div style="font-size:11.5px;max-width:220px;margin-top:4px">ใช่สินค้าเดิมตัวนี้หรือไม่?
+                ${cands.map((c, k) => `<div><button type="button" class="link-btn" data-cand="${k}" title="คงเหลือ ${Number(c.qty_stock)} · ขาย ฿${money(c.sale_price)}">ใช่ ${escapeHtml(c.name)}</button></div>`).join('')}
+                <div><button type="button" class="link-btn" data-new title="ไม่ใช่สินค้าเดิม บันทึกเป็นสินค้าใหม่แยกต่างหาก">ไม่ใช่ทั้งหมด เป็นสินค้าใหม่</button></div></div>` : ''}
+              ${checksHtml({ checks: (it.checks || []).filter((w) => !w.startsWith('อาจเป็นสินค้าเดิม')) })}`;
         }
         const stock = Number(it.match.qty_stock);
         return `<span class="pill ok" title="มีในสต๊อก ${stock} ชิ้น">เติมสต๊อก</span>
@@ -702,7 +719,8 @@ export async function render(container, { user, params } = {}) {
           ${it.match.discontinued ? '<div style="font-size:11.5px;max-width:170px;color:var(--warn);font-weight:600" title="สินค้านี้เลิกจำหน่ายอยู่ เมื่อรับสินค้าเข้าสต๊อกจะกลับมาจำหน่ายอัตโนมัติ">เลิกจำหน่ายอยู่ → รับเข้าแล้วกลับมาจำหน่าย</div>' : ''}
           <button type="button" class="link-btn" data-pick>${it.pickedId ? 'เปลี่ยน' : 'ไม่ใช่ตัวนี้? เลือกเอง'}</button>
           ${it.pickedId ? '<button type="button" class="link-btn" data-unpick style="margin-left:6px">ยกเลิกจับคู่</button>' : ''}
-          <div><button type="button" class="link-btn" data-new title="ไม่ใช่สินค้าเดิม บันทึกเป็นสินค้าใหม่แยกต่างหาก">เป็นสินค้าใหม่</button></div>`;
+          <div><button type="button" class="link-btn" data-new title="ไม่ใช่สินค้าเดิม บันทึกเป็นสินค้าใหม่แยกต่างหาก">เป็นสินค้าใหม่</button></div>
+          ${checksHtml(it)}`;
     }
 
     /** Pairing buttons in a row's status cell (the cell is also redrawn by refreshPreview). */
@@ -717,6 +735,18 @@ export async function render(container, { user, params } = {}) {
             refreshPreview();
         });
         tr.querySelector('[data-status] [data-new]')?.addEventListener('click', () => markNew(it));
+        tr.querySelectorAll('[data-status] [data-cand]').forEach((b) => b.addEventListener('click', () => {
+            const c = (it.candidates || [])[Number(b.dataset.cand)];
+            if (!c) return;
+            it.pickedId = Number(c.product_id);
+            it.forceNew = false;
+            it.notMatch = '';
+            it.match = { product_id: Number(c.product_id), name: c.name, sale_price: Number(c.sale_price), qty_stock: Number(c.qty_stock), cost_price: Number(c.cost_price) };
+            it.suggested = normalPrice(it.match);
+            if (!it.priceTouched && !it.promo) it.sale_price = it.suggested || it.sale_price;
+            draw();
+            refreshPreview();
+        }));
         tr.querySelector('[data-status] [data-unnew]')?.addEventListener('click', () => {
             if (it.nameBefore != null && it.name === it.receipt_name) it.name = it.nameBefore;
             it.forceNew = false;

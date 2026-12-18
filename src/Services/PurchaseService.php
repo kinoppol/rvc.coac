@@ -76,7 +76,7 @@ class PurchaseService
             return $stmt->fetch() ?: null;
         };
         if ($productId && ($row = $first('SELECT * FROM products WHERE id = ? AND consignor_id IS NULL', [$productId]))) {
-            return $row;
+            return $row + ['_by' => 'id'];
         }
         $barcode = trim((string) $barcode);
         if ($barcode !== '') {
@@ -88,21 +88,250 @@ class PurchaseService
                     [$barcode]
                 );
             if ($row) {
-                return $row;
+                return $row + ['_by' => 'barcode'];
             }
         }
         foreach (array_unique(array_filter([trim($productName), trim($receiptName)])) as $name) {
-            $row = $first('SELECT * FROM products WHERE name = ? AND consignor_id IS NULL ORDER BY id DESC LIMIT 1', [$name])
-                ?? $first(
-                    'SELECT p.* FROM purchase_items pi JOIN products p ON p.id = pi.product_id
-                     WHERE pi.receipt_name = ? AND p.consignor_id IS NULL ORDER BY pi.id DESC LIMIT 1',
-                    [$name]
-                );
-            if ($row) {
-                return $row;
+            if ($row = $first('SELECT * FROM products WHERE name = ? AND consignor_id IS NULL ORDER BY id DESC LIMIT 1', [$name])) {
+                return $row + ['_by' => 'name'];
+            }
+            if ($row = $this->matchByHistory($name)) {
+                return $row + ['_by' => 'history'];
             }
         }
         return null;
+    }
+
+    /**
+     * The product earlier purchases with the same receipt wording went to, only when that
+     * wording identifies one product: never a placeholder or unreadable name (e.g.
+     * "(สินค้า 20n X12)", "อิชิตัน", "17"), and only when the recent lines agree — one
+     * wrong pairing must not be repeated on every later receipt.
+     */
+    private function matchByHistory(string $name): ?array
+    {
+        if (PurchaseMatchCheck::unclear($name)) {
+            return null;
+        }
+        $stmt = $this->db->prepare(
+            'SELECT pi.product_id FROM purchase_items pi JOIN products p ON p.id = pi.product_id
+             WHERE pi.receipt_name = ? AND p.consignor_id IS NULL ORDER BY pi.id DESC LIMIT 5'
+        );
+        $stmt->execute([$name]);
+        $ids = array_values(array_unique(array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN))));
+        if (!$ids) {
+            // The same wording spelt another way ("หมึกที่โมง" / "หมึกกี่โมง", "ช็อค" / "ช็อก").
+            $ids = $this->receiptWordings()[PurchaseMatchCheck::normalize($name)] ?? [];
+        }
+        if (count($ids) !== 1) {
+            return null;
+        }
+        $row = $this->products->find($ids[0]);
+        return $row && $row['consignor_id'] === null ? $row : null;
+    }
+
+    /** Store products for spotting duplicates (loaded once per request). */
+    private ?array $catalog = null;
+
+    /** @var array<string,int[]>|null normalised receipt wording => products its recent lines went to */
+    private ?array $wordings = null;
+
+    /** Receipt wordings seen on earlier purchases, normalised (the latest 5 lines of each). */
+    private function receiptWordings(): array
+    {
+        if ($this->wordings !== null) {
+            return $this->wordings;
+        }
+        $this->wordings = [];
+        $seen = [];
+        $rows = $this->db->query(
+            "SELECT pi.receipt_name, pi.product_id FROM purchase_items pi JOIN products p ON p.id = pi.product_id
+             WHERE pi.item_type = 'stock' AND p.consignor_id IS NULL ORDER BY pi.id DESC"
+        )->fetchAll();
+        foreach ($rows as $r) {
+            if (PurchaseMatchCheck::unclear((string) $r['receipt_name'])) {
+                continue;
+            }
+            $key = PurchaseMatchCheck::normalize((string) $r['receipt_name']);
+            if ($key === '' || ($seen[$key] = ($seen[$key] ?? 0) + 1) > 5) {
+                continue;
+            }
+            $this->wordings[$key][(int) $r['product_id']] = (int) $r['product_id'];
+        }
+        $this->wordings = array_map('array_values', $this->wordings);
+        return $this->wordings;
+    }
+
+    /** Existing store products that look like this new line (best first). */
+    public function similarProducts(string $name, float $min = 0.6, int $limit = 3): array
+    {
+        if (PurchaseMatchCheck::stripNotes($name) === '') {
+            return [];
+        }
+        if ($this->catalog === null) {
+            $this->catalog = $this->db->query(
+                'SELECT id, name, sale_price, cost_price, qty_stock FROM products WHERE consignor_id IS NULL'
+            )->fetchAll();
+            // Receipts word a product the same way each time: compare with its earlier receipt wordings too.
+            $byId = [];
+            foreach ($this->receiptWordings() as $wording => $ids) {
+                if (count($ids) === 1) {
+                    $byId[$ids[0]][] = $wording;
+                }
+            }
+            foreach ($this->catalog as &$p) {
+                $p['_fp'] = array_map([PurchaseMatchCheck::class, 'fingerprint'], array_merge([(string) $p['name']], $byId[(int) $p['id']] ?? []));
+            }
+            unset($p);
+        }
+        return array_map(fn ($p) => [
+            'product_id' => (int) $p['id'], 'name' => $p['name'], 'similarity' => $p['similarity'],
+            'sale_price' => (float) $p['sale_price'], 'cost_price' => (float) $p['cost_price'], 'qty_stock' => (int) $p['qty_stock'],
+        ], PurchaseMatchCheck::candidates($name, $this->catalog, $min, $limit));
+    }
+
+    /**
+     * What a piece of this product usually costs: the median of its recent purchase
+     * lines (a single wrong line, e.g. a whole bag costed as one piece, does not move it),
+     * else its cost price.
+     */
+    private function typicalCost(array $product): float
+    {
+        $stmt = $this->db->prepare(
+            "SELECT piece_cost FROM purchase_items WHERE product_id = ? AND item_type = 'stock' AND piece_cost > 0 ORDER BY id DESC LIMIT 7"
+        );
+        $stmt->execute([(int) $product['id']]);
+        $costs = array_map('floatval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+        if (!$costs) {
+            return (float) $product['cost_price'];
+        }
+        sort($costs);
+        $n = count($costs);
+        return $n % 2 ? $costs[intdiv($n, 2)] : round(($costs[$n / 2 - 1] + $costs[$n / 2]) / 2, 2);
+    }
+
+    /** Pack sizes this product is known to come in (its pack barcodes and earlier purchases). */
+    private function knownPacks(int $productId): array
+    {
+        $packs = array_column($this->products->packBarcodes($productId), 'pack_size');
+        $stmt = $this->db->prepare("SELECT DISTINCT pack_size FROM purchase_items WHERE product_id = ? AND item_type = 'stock' AND pack_size > 1");
+        $stmt->execute([$productId]);
+        $packs = array_merge($packs, array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)));
+        return array_values(array_unique(array_filter($packs, fn ($k) => $k > 1)));
+    }
+
+    /**
+     * A line read as single pieces whose price is that of a whole pack of the matched
+     * product (e.g. "หมึกกี่โมง 204 ก. (17 ก. x 12)" at ฿51 when a piece costs ฿4.25):
+     * takes the product's known pack size, so stock and cost per piece come out right.
+     */
+    private function inferPack(array $l, array $match): array
+    {
+        if ($l['pack_fixed'] || $l['pack_size'] > 1 || $l['qty'] <= 0 || $l['line_total'] <= 0) {
+            return $l;
+        }
+        $ref = $this->typicalCost($match);
+        if ($ref <= 0 || $l['piece_cost'] < $ref * 2.5) {
+            return $l;
+        }
+        foreach ($this->knownPacks((int) $match['id']) as $k) {
+            $r = $l['piece_cost'] / ($ref * $k);
+            if ($r >= 0.7 && $r <= 1.45) {
+                $l['pack_size'] = $k;
+                $l['units'] = $l['qty'] * $k;
+                $l['piece_cost'] = round($l['line_total'] / $l['units'], 2);
+                $l['pack_inferred'] = true;
+                return $l;
+            }
+        }
+        return $l;
+    }
+
+    /**
+     * Things to check on one line before it is saved (shown on the form and the
+     * assistant's confirm card). @return string[]
+     */
+    private function lineWarnings(array $l, ?array $match, array $similar): array
+    {
+        $w = [];
+        $receipt = $l['receipt_name'];
+        if (PurchaseMatchCheck::unclear($receipt)) {
+            $w[] = 'ชื่อในใบเสร็จอ่านไม่ชัด — ตรวจกับใบเสร็จว่าเป็นสินค้าใด';
+        }
+        if (!empty($l['pack_inferred'])) {
+            $w[] = sprintf('ราคาต่อหน่วยเท่ากับราคาทั้งแพ็ค จึงใช้ %d ชิ้น/แพ็ค ตามที่เคยซื้อ — ตรวจให้ถูก', $l['pack_size']);
+        } elseif (!$l['pack_fixed'] && $l['pack_size'] <= 1 && preg_match('/[xX×*]\s*(\d{1,3})/u', $receipt, $m) && (int) $m[1] > 1) {
+            $w[] = sprintf('ชื่อในใบเสร็จมี "x%d" แต่จำนวนชิ้น/แพ็คเป็น 1 — ตรวจว่าซื้อเป็นแพ็คหรือไม่', (int) $m[1]);
+        }
+        if ($match) {
+            $named = PurchaseMatchCheck::unclear($receipt) ? $l['product_name'] : $receipt;
+            if ($why = PurchaseMatchCheck::conflict($named, (string) $match['name'])) {
+                $w[] = $why;
+            } elseif (in_array($match['_by'] ?? '', ['id', 'history'], true) && self::mostlyThai($named) && self::mostlyThai((string) $match['name'])
+                && PurchaseMatchCheck::similarity($named, (string) $match['name']) < 0.2) {
+                $w[] = sprintf('ชื่อในใบเสร็จไม่คล้ายสินค้าที่จับคู่ (%s) — ตรวจว่าเป็นตัวเดียวกัน', $match['name']);
+            }
+            $ref = $this->typicalCost($match);
+            if ($ref > 0 && $l['piece_cost'] > 0 && ($l['piece_cost'] > $ref * 1.6 || $l['piece_cost'] < $ref * 0.6)) {
+                $w[] = sprintf('ต้นทุน/ชิ้น ฿%s ต่างจากที่เคยซื้อ (฿%s) — ตรวจจำนวนที่ซื้อและจำนวนชิ้น/แพ็ค', number_format($l['piece_cost'], 2), number_format($ref, 2));
+            }
+            $sale = self::regularOf($match);
+            if ($sale > 0 && $l['piece_cost'] > $sale) {
+                $w[] = sprintf('ต้นทุน/ชิ้น ฿%s สูงกว่าราคาขาย ฿%s', number_format($l['piece_cost'], 2), number_format($sale, 2));
+            }
+        } elseif (!$l['new_product']) {
+            if (PurchaseMatchCheck::unclear($l['product_name'])) {
+                $w[] = 'จะสร้างสินค้าใหม่จากชื่อที่อ่านไม่ชัด — แก้ชื่อหรือเลือกสินค้าเดิม';
+            }
+            if ($similar) {
+                $w[] = 'อาจเป็นสินค้าเดิม: ' . implode(', ', array_map(fn ($c) => $c['name'], $similar)) . ' — ถ้าใช่ให้จับคู่สินค้าเดิม';
+            }
+        }
+        return $w;
+    }
+
+    private static function mostlyThai(string $s): bool
+    {
+        $letters = preg_match_all('/\p{L}/u', $s);
+        return $letters > 0 && preg_match_all('/\p{Thai}/u', $s) / $letters >= 0.7;
+    }
+
+    /**
+     * Stops a line that would corrupt the books: a cost per piece far above what the
+     * product usually costs (a whole pack costed as one piece), a new product that is
+     * almost surely one already in stock, or a new product named by an unreadable guess.
+     * Setting the pack size by hand (pack_fixed) / choosing "สินค้าใหม่" (new_product) lets it through.
+     */
+    private function guardLine(int $i, array $l, ?array $match): void
+    {
+        $label = sprintf('รายการที่ %d (%s)', $i + 1, mb_substr($l['receipt_name'], 0, 60));
+        if ($match) {
+            if ($l['pack_fixed']) {
+                return;
+            }
+            $ref = $this->typicalCost($match);
+            $sale = self::regularOf($match);
+            if (($ref > 0 && $l['piece_cost'] > $ref * 2.5) || ($sale > 0 && $l['piece_cost'] > $sale * 1.5)) {
+                throw new \RuntimeException(sprintf(
+                    '%s: ต้นทุน/ชิ้น ฿%s สูงผิดปกติ (เคยซื้อ ฿%s ขาย ฿%s) น่าจะลืมใส่จำนวนชิ้นต่อแพ็ค — แก้จำนวนชิ้น/แพ็คในฟอร์มแล้วบันทึกอีกครั้ง',
+                    $label, number_format($l['piece_cost'], 2), number_format($ref, 2), number_format($sale, 2)
+                ));
+            }
+            return;
+        }
+        if ($l['new_product']) {
+            return;
+        }
+        if (PurchaseMatchCheck::unclear($l['product_name'])) {
+            throw new \RuntimeException("{$label}: ชื่ออ่านไม่ชัด จึงยังสร้างเป็นสินค้าใหม่ไม่ได้ — แก้ชื่อสินค้า หรือจับคู่กับสินค้าเดิม");
+        }
+        $best = $this->similarProducts($l['product_name'], 0.75, 1)[0] ?? null;
+        if ($best) {
+            throw new \RuntimeException(sprintf(
+                '%s: ดูเหมือนสินค้าเดิม "%s" (#%d) — กด "จับคู่สินค้าเดิม" ถ้าเป็นตัวเดียวกัน หรือ "เป็นสินค้าใหม่" ถ้าไม่ใช่ (ระบุ product_id หรือ new_product)',
+                $label, $best['name'], $best['product_id']
+            ));
+        }
     }
 
     /**
@@ -143,6 +372,8 @@ class PurchaseService
         if ($productName === '') {
             $productName = $pack > 1 ? $guessName : $receiptName;
         }
+        // "(?)", "(ชื่ออ่านไม่ชัด)" are the reader's notes, never part of a product name.
+        $productName = PurchaseMatchCheck::stripNotes($productName);
         $qty = (int) ($item['qty'] ?? 0);
         $packCost = 0.0;
         if (isset($item['unit_cost']) && (float) $item['unit_cost'] > 0) {
@@ -195,6 +426,10 @@ class PurchaseService
             // Goods are for sale unless the user marks the line; previous_type is only a hint.
             $type = $l['item_type'] ?? 'stock';
             $match = $type === 'stock' && !$l['new_product'] ? $this->matchProduct($l['product_id'], $l['barcode'], $l['product_name'], $l['receipt_name']) : null;
+            if ($match) {
+                $l = $this->inferPack($l, $match);
+            }
+            $similar = $type === 'stock' && !$match && !$l['new_product'] ? $this->similarProducts($l['product_name']) : [];
             $out[] = [
                 'item_type' => $type,
                 'previous_type' => $previous,
@@ -209,6 +444,9 @@ class PurchaseService
                 'units' => $l['units'],
                 'piece_cost' => $l['piece_cost'],
                 'suggested_price' => $l['piece_cost'] > 0 ? $this->suggestedPrice($l['piece_cost']) : 0,
+                // Existing products that look like this line when nothing matched (pick one, or mark it new).
+                'candidates' => $similar,
+                'warnings' => $type === 'stock' ? $this->lineWarnings($l, $match, $similar) : [],
             ];
         }
         return $out;
@@ -890,7 +1128,8 @@ class PurchaseService
         );
         $promoArgs = fn (bool $promo, ?float $regular) => $promoReady ? [$promo ? 1 : 0, $promo ? $regular : null] : [];
         $result = [];
-        foreach ($lines as $l) {
+        $inferred = false;
+        foreach ($lines as $i => $l) {
             if ($l['item_type'] === 'supply') {
                 $insItem->execute([
                     $docId, null, 'supply', mb_substr($l['receipt_name'], 0, 191), $l['barcode'], $l['qty'], $l['pack_cost'],
@@ -907,6 +1146,12 @@ class PurchaseService
             $pieceBarcode = $l['pack_size'] === 1 ? $l['barcode'] : null;
             $packBarcode = $l['pack_size'] > 1 ? $l['barcode'] : null;
             $match = $l['new_product'] ? null : $this->matchProduct($l['product_id'], $l['barcode'], $l['product_name'], $l['receipt_name']);
+            if ($match) {
+                $l = $this->inferPack($l, $match);
+                $pieceBarcode = $l['pack_size'] === 1 ? $l['barcode'] : null;
+                $packBarcode = $l['pack_size'] > 1 ? $l['barcode'] : null;
+            }
+            $this->guardLine($i, $l, $match);
             if ($match === null && $pieceBarcode !== null && $this->pieceBarcodeTaken($pieceBarcode)) {
                 // A barcode another product already sells under stays with it; set the new one's later.
                 $pieceBarcode = null;
@@ -976,6 +1221,13 @@ class PurchaseService
                 // A discontinued product bought again: back on sale.
                 'reactivated' => $match !== null && !empty($match['discontinued_at']) && $l['units'] > 0,
             ];
+            $inferred = $inferred || !empty($l['pack_inferred']);
+        }
+        if ($inferred) {
+            // A pack size taken from the product's history changes how many pieces came in.
+            $this->db->prepare(
+                "UPDATE purchase_documents SET total_qty = (SELECT COALESCE(SUM(units), 0) FROM purchase_items WHERE purchase_document_id = ? AND item_type = 'stock') WHERE id = ?"
+            )->execute([$docId, $docId]);
         }
         return $result;
     }
