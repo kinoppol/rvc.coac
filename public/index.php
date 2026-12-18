@@ -752,12 +752,14 @@ $app->group('/api', function ($group) {
     $group->post('/admin/security/quarantine/{id}/delete', [SecurityController::class, 'destroy'])
         ->add(new RoleGuard('migrations.manage'));
 
-    // อัปเดตระบบจาก git (fetch + reset --hard) — admins only; migrations stay a manual step.
+    // อัปเดตระบบจาก git (fetch + reset --hard) — admins only; then the page runs the pending migrations (migrate).
     $group->get('/admin/update', [SelfUpdateController::class, 'index'])
         ->add(new RoleGuard('migrations.manage'));
     $group->post('/admin/update/check', [SelfUpdateController::class, 'check'])
         ->add(new RoleGuard('migrations.manage'));
     $group->post('/admin/update/run', [SelfUpdateController::class, 'run'])
+        ->add(new RoleGuard('migrations.manage'));
+    $group->post('/admin/update/migrate', [SelfUpdateController::class, 'migrate'])
         ->add(new RoleGuard('migrations.manage'));
 
     $group->get('/admin/backups', [BackupController::class, 'index'])

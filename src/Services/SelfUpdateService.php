@@ -15,7 +15,8 @@ use App\Support\MigrationRunner;
  *   must survive (config/config.php, storage/, vendor/) are git-ignored, so reset leaves them alone.
  * - The git command lines are fixed here and run as an argv array through proc_open (no shell);
  *   nothing the user sends ends up in them.
- * - Database migrations are NOT run: the admin runs them from the Migrations tab when ready.
+ * - Database migrations are run right after the update by a second request (migrate()), so they run
+ *   with the new code loaded, not the classes this request already holds from before the reset.
  * - Off with 'self_update' => false in config/config.php.
  */
 class SelfUpdateService
@@ -177,6 +178,44 @@ class SelfUpdateService
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+    }
+
+    /** Pending migrations now (null when the database cannot be reached). */
+    public function pendingMigrations(): ?array
+    {
+        try {
+            return (new MigrationRunner())->pendingNames(Db::connection());
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Runs every pending migration (after an update, or ones left pending before). The result is also
+     * written on the latest history entry, so the history shows whether the database caught up.
+     * @return array{ran:string[], pending:string[], error:?string}
+     */
+    public function migrate(): array
+    {
+        $runner = new MigrationRunner();
+        $db = Db::connection();
+        $ran = [];
+        $error = null;
+        try {
+            $ran = $runner->runPending($db);
+        } catch (\RuntimeException $e) {
+            $error = $e->getMessage();
+            // Those applied before the failing one stay applied (each is recorded as it finishes).
+        }
+        $pending = $runner->pendingNames($db);
+        $rows = $this->history();
+        if ($rows && !empty($rows[0]['ok'])) {
+            $rows[0]['migrations_ran'] = (int) ($rows[0]['migrations_ran'] ?? 0) + count($ran);
+            $rows[0]['pending_migrations'] = count($pending);
+            $rows[0]['migration_error'] = $error;
+            @file_put_contents($this->historyFile(), json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), LOCK_EX);
+        }
+        return ['ran' => $ran, 'pending' => $pending, 'error' => $error];
     }
 
     /** Past updates, newest first. */

@@ -1,13 +1,17 @@
 import { api } from '../api.js';
 import { escapeHtml, fmtDateTime } from '../util.js';
-import { confirmDialog } from '../dialog.js';
+import { alertDialog, confirmDialog } from '../dialog.js';
 import { showBusy } from '../busy.js';
 
-/** ตั้งค่าระบบ > อัปเดตระบบ: ตรวจและอัปเดตโค้ดจาก git (admins). Migrations stay a manual step. */
+/**
+ * ตั้งค่าระบบ > อัปเดตระบบ: ตรวจและอัปเดตโค้ดจาก git (admins). Right after a successful update the page runs the
+ * pending migrations in a second request (/admin/update/migrate), so they run with the new code loaded.
+ */
 export async function render(container) {
     let info = null;      // GET /admin/update
     let check = null;     // last ตรวจอัปเดต result
     let result = null;    // last อัปเดต result
+    let migrated = null;  // last migrate result {ran, pending, error}
     let error = null;
 
     async function load() {
@@ -19,8 +23,16 @@ export async function render(container) {
 
     function notes(r) {
         const out = [];
-        if (r.new_migrations || r.pending_migrations) {
-            out.push(`มีการเปลี่ยนแปลงโครงสร้างฐานข้อมูล${r.pending_migrations ? ` (ค้างรัน ${r.pending_migrations} รายการ)` : ''} — ไปที่แท็บ <a href="#/settings?tab=migrations">ฐานข้อมูล (Migrations)</a> เพื่อรันเมื่อพร้อม`);
+        if (r === result && migrated) {
+            if (migrated.error) {
+                out.push(`<span style="color:var(--bad)">รันการปรับฐานข้อมูลไม่สำเร็จ: ${escapeHtml(migrated.error)}</span>${migrated.ran.length ? ` (สำเร็จก่อนหน้า ${migrated.ran.length} รายการ)` : ''} — แก้ไขแล้วกด "รัน migration ที่ค้าง" หรือดูที่แท็บ <a href="#/settings?tab=migrations">ฐานข้อมูล (Migrations)</a>`);
+            } else if (migrated.ran.length) {
+                out.push(`ปรับโครงสร้างฐานข้อมูลแล้ว ${migrated.ran.length} รายการ: <code>${migrated.ran.map(escapeHtml).join('</code>, <code>')}</code>`);
+            }
+        } else if (r.new_migrations || r.pending_migrations) {
+            out.push(r === check
+                ? `มีการเปลี่ยนแปลงโครงสร้างฐานข้อมูล (${r.new_migrations} ไฟล์) — ระบบจะรัน migration ให้อัตโนมัติหลังอัปเดต`
+                : `มีการเปลี่ยนแปลงโครงสร้างฐานข้อมูล${r.pending_migrations ? ` (ค้างรัน ${r.pending_migrations} รายการ)` : ''} — ไปที่แท็บ <a href="#/settings?tab=migrations">ฐานข้อมูล (Migrations)</a>`);
         }
         if (r.composer_changed) {
             out.push('ไฟล์ composer.json / composer.lock เปลี่ยน — ต้องรัน <code>composer install --no-dev</code> บนเซิร์ฟเวอร์ด้วย');
@@ -46,6 +58,12 @@ export async function render(container) {
           ${info.unavailable ? `<div class="error-box" style="margin-bottom:14px">${escapeHtml(info.unavailable)}</div>` : ''}
           ${info.permission_problem ? `<div class="error-box" style="margin-bottom:14px">${escapeHtml(info.permission_problem)}</div>` : ''}
           ${error ? `<div class="error-box" style="margin-bottom:14px">${escapeHtml(error)}</div>` : ''}
+          ${info.pending_migrations?.length ? `
+            <div style="background:var(--warn-bg);color:var(--warn);border-radius:9px;padding:10px 14px;margin-bottom:14px;font-size:13.5px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+              <div style="flex:1;min-width:220px">ฐานข้อมูลยังไม่ได้ปรับโครงสร้าง ${info.pending_migrations.length} รายการ
+                <div style="font-family:ui-monospace,Menlo,monospace;font-size:12px;margin-top:4px">${info.pending_migrations.slice(0, 8).map(escapeHtml).join(', ')}${info.pending_migrations.length > 8 ? ', …' : ''}</div></div>
+              <button type="button" class="btn" id="btn-migrate">รัน migration ที่ค้าง (${info.pending_migrations.length})</button>
+            </div>` : ''}
           ${result ? `
             <div style="background:var(--ok-bg);color:var(--ok);border-radius:9px;padding:12px 14px;margin-bottom:14px;font-size:14px">
               <b>อัปเดตสำเร็จ</b> ${escapeHtml(result.from)} → ${escapeHtml(result.to)} (${result.commits} รายการ, ${result.seconds} วินาที)
@@ -87,6 +105,14 @@ export async function render(container) {
         container.querySelector('#btn-check')?.addEventListener('click', doCheck);
         container.querySelector('#btn-run')?.addEventListener('click', doRun);
         container.querySelector('#btn-reload')?.addEventListener('click', () => location.reload());
+        container.querySelector('#btn-migrate')?.addEventListener('click', async () => {
+            const n = info.pending_migrations.length;
+            const ok = await confirmDialog(`รันการปรับโครงสร้างฐานข้อมูล (migration) ที่ค้าง ${n} รายการตอนนี้? ควรแบ็คอัพฐานข้อมูลก่อนถ้ายังไม่ได้ทำ`,
+                { title: 'รัน migration ที่ค้าง?', okText: 'รัน migration' });
+            if (!ok) return;
+            await runMigrations();
+            try { await load(); } catch (e) { draw(); }
+        });
     }
 
     async function doCheck() {
@@ -111,7 +137,7 @@ export async function render(container) {
     async function doRun() {
         const modified = info.status?.modified.length || 0;
         const ok = await confirmDialog(
-            `ระบบจะดึงโค้ดรุ่นล่าสุดจาก Git มาแทนไฟล์ของระบบ${modified ? ` ไฟล์ที่แก้บนเซิร์ฟเวอร์ ${modified} ไฟล์จะถูกทับและย้อนคืนไม่ได้` : ''} ระหว่างอัปเดตผู้ใช้คนอื่นอาจเจอหน้าผิดพลาดชั่วครู่ ไม่มีการรัน migration อัตโนมัติ`,
+            `ระบบจะดึงโค้ดรุ่นล่าสุดจาก Git มาแทนไฟล์ของระบบ${modified ? ` ไฟล์ที่แก้บนเซิร์ฟเวอร์ ${modified} ไฟล์จะถูกทับและย้อนคืนไม่ได้` : ''} แล้วรันการปรับโครงสร้างฐานข้อมูล (migration) ที่ค้างให้อัตโนมัติ ระหว่างอัปเดตผู้ใช้คนอื่นอาจเจอหน้าผิดพลาดชั่วครู่`,
             { title: 'อัปเดตระบบตอนนี้?', okText: 'อัปเดต', danger: modified > 0 }
         );
         if (!ok) return;
@@ -125,15 +151,42 @@ export async function render(container) {
             result = (await api.post('/admin/update/run', { confirm: 'อัปเดต' })).data;
             check = null;
             error = null;
+            migrated = null;
         } catch (e) {
             error = e.message;
         } finally {
             hide();
         }
+        // Its own request: the new code (and new migration files) is loaded only from the next request on.
+        if (result && !error && result.pending_migrations !== 0) {
+            await runMigrations();
+        }
         try {
             await load();
         } catch (e) {
             draw();
+        }
+    }
+
+    async function runMigrations() {
+        const hide = showBusy({
+            title: 'กำลังปรับโครงสร้างฐานข้อมูล',
+            steps: ['ตรวจรายการ migration ที่ค้าง', 'รัน migration ทีละรายการ', 'บันทึกผล'],
+            stepSeconds: 4,
+            slowText: 'migration บางรายการใช้เวลานาน (ตารางมีข้อมูลมาก) — ระบบยังทำงานอยู่ อย่าปิดหน้านี้',
+        });
+        try {
+            migrated = (await api.post('/admin/update/migrate')).data;
+        } catch (e) {
+            migrated = { ran: e.data?.data?.ran || [], pending: e.data?.data?.pending || [], error: e.message };
+        } finally {
+            hide();
+        }
+        if (!result) {
+            error = migrated.error ? `รัน migration ไม่สำเร็จ: ${migrated.error}` : null;
+            if (!migrated.error) {
+                await alertDialog(`ปรับโครงสร้างฐานข้อมูลแล้ว ${migrated.ran.length} รายการ`, { title: 'รัน migration สำเร็จ' });
+            }
         }
     }
 

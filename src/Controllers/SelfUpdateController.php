@@ -28,6 +28,7 @@ class SelfUpdateController
             'unavailable' => $unavailable,
             'permission_problem' => $unavailable ? null : $svc->permissionProblem(),
             'status' => $unavailable ? null : $svc->status(),
+            'pending_migrations' => $svc->pendingMigrations(),
             'history' => $svc->history(),
         ]]);
     }
@@ -77,6 +78,28 @@ class SelfUpdateController
         $logged = $result;
         unset($logged['output']);
         (new AuditLogger(Db::connection()))->log('system', 0, 'self_update', null, $logged, (int) $user['id'], $ip);
+        return $this->json($response, ['data' => $result]);
+    }
+
+    /**
+     * POST /admin/update/migrate — runs the pending migrations. Called by the page right after a successful
+     * update, as its own request so the new code is loaded (and by the button when some are left pending).
+     */
+    public function migrate(Request $request, Response $response): Response
+    {
+        if ($denied = $this->deny($request, $response)) {
+            return $denied;
+        }
+        @set_time_limit(600);
+        ignore_user_abort(true); // closing the tab must not stop a migration half way
+        $user = $request->getAttribute('user');
+        $result = (new SelfUpdateService())->migrate();
+        (new AuditLogger(Db::connection()))->log('migrations', 0, 'run_after_update', null, [
+            'ran' => $result['ran'], 'pending' => count($result['pending']), 'error' => $result['error'],
+        ], (int) $user['id'], $request->getServerParams()['REMOTE_ADDR'] ?? null);
+        if ($result['error'] !== null) {
+            return $this->json($response, ['error' => $result['error'], 'data' => $result], 500);
+        }
         return $this->json($response, ['data' => $result]);
     }
 
