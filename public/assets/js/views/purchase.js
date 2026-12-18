@@ -199,6 +199,7 @@ export async function render(container, { user, params } = {}) {
                 pack_size: Number(it.pack_size) || 1, barcode: it.barcode || '', qty: Number(it.qty), unit_cost: Number(it.unit_cost),
                 line_total: Number(it.line_total), sale_price: Number(it.sale_price) || 0, presetPrice: Number(it.sale_price) || 0,
                 pickedId: it.product_id ? Number(it.product_id) : null, forceNew: !!it.new_product, packFixed: !!it.pack_fixed,
+                priceTouched: !!it.change_price, // a new price typed in when ordering stays
                 ...(it.promo ? { promo: true, regular_price: Number(it.regular_price) || 0, priceTouched: true } : {}),
             }));
             // Receiving: the delivery date, unless the order already carries the receipt's own date.
@@ -658,7 +659,32 @@ export async function render(container, { user, params } = {}) {
         const dir = priceDir(it);
         return dir ? `pc-price ${dir}` : '';
     }
+    /**
+     * The per-piece price saving this line sells at (as the server decides it): an existing
+     * product keeps its normal price unless the price was typed in on purpose.
+     */
+    function finalPrice(it) {
+        if (it.match && it.keepPrice) return Number(it.match.sale_price) || 0;
+        if (it.promo) return Number(it.sale_price) || 0;
+        if (it.match && !it.priceTouched && normalPrice(it.match) > 0) return normalPrice(it.match);
+        return Number(it.sale_price) || Number(it.suggested) || 0;
+    }
+    /** A stock line that would sell below its cost per piece: { price, cost }, else null (often a wrong pieces-per-pack count). */
+    function lossOf(it) {
+        if (it.item_type !== 'stock' || !it.name?.trim() || (it.match && it.keepPrice)) return null;
+        const price = finalPrice(it);
+        const cost = pieceCost(it);
+        return price > 0 && cost > 0 && price < cost - 0.004 ? { price, cost } : null;
+    }
+    function lossTagHtml(it) {
+        const loss = lossOf(it);
+        if (!loss) return '';
+        return `<div class="pc-price-tag down" style="white-space:normal;max-width:170px" title="ราคาขาย ฿${money(loss.price)} ต่ำกว่าต้นทุน/ชิ้น ฿${money(loss.cost)} — มักเกิดจากจำนวนชิ้นต่อแพ็คหรือจำนวนไม่ถูกต้อง">⚠ ขาดทุน ฿${money(round2(loss.cost - loss.price))}/ชิ้น (ทุน ${money(loss.cost)}) ตรวจจำนวนชิ้น/แพ็คก่อนบันทึก</div>`;
+    }
     function priceTagHtml(it) {
+        return lossTagHtml(it) + priceTagBase(it);
+    }
+    function priceTagBase(it) {
         if (it.item_type === 'stock' && it.promo) {
             const price = Number(it.sale_price) || 0;
             const reg = Number(it.regular_price) || 0;
@@ -1800,6 +1826,19 @@ export async function render(container, { user, params } = {}) {
         }
         if (error) { draw(); showFormError(); return; }
 
+        // Selling below cost is usually a misread pieces-per-pack count or quantity: check before saving.
+        const losses = rows.map((it) => ({ it, loss: lossOf(it) })).filter((x) => x.loss);
+        if (losses.length) {
+            const html = `<ul style="margin:8px 0 0;padding-left:18px">${losses.map(({ it, loss }) => `<li style="margin-bottom:4px">
+                รายการที่ ${items.indexOf(it) + 1} <b>${escapeHtml(it.name)}</b>: ขาย ฿${money(loss.price)} ทุน/ชิ้น ฿${money(loss.cost)}
+                <span style="color:var(--bad)">(ขาดทุน ฿${money(round2(loss.cost - loss.price))}/ชิ้น)</span>
+                <div class="muted" style="font-size:12px">${Number(it.qty)} × ${Math.max(1, Number(it.pack_size) || 1)} ชิ้น/แพ็ค = ${unitsOf(it)} ชิ้น · ยอด ฿${money(it.line_total)}</div></li>`).join('')}</ul>
+                <div style="margin-top:8px">ตรวจจำนวน จำนวนชิ้นต่อแพ็ค และราคาทุนให้ตรงใบเสร็จก่อน ถ้าถูกต้องแล้วให้ตั้งราคาขายใหม่ในช่องราคาขาย</div>`;
+            if (!(await confirmDialog(`มี ${losses.length} รายการที่ราคาขายต่ำกว่าต้นทุนต่อชิ้น`,
+                { title: 'ราคาขายจะขาดทุน — ตรวจสอบก่อนบันทึก', okText: 'ตรวจแล้ว บันทึกราคานี้', cancelText: 'กลับไปแก้ไข', danger: true, html, width: 620 }))) return;
+        }
+        const lossOk = new Set(losses.map((x) => x.it));
+
         if (editing && !editing.ordered && !(await confirmEditReview(rows))) return;
         if (mode === 'receive' && !(await confirmDialog('สินค้าตามรายการในฟอร์มจะเข้าสต๊อกทันที และใบสั่งซื้อจะกลายเป็นใบซื้อ (แก้ไขภายหลังได้เหมือนใบซื้อทั่วไป)',
             { title: `ยืนยันรับสินค้าตาม ${editing.doc_no}?`, okText: 'ยืนยันรับสินค้าเข้าสต๊อก' }))) return;
@@ -1811,6 +1850,9 @@ export async function render(container, { user, params } = {}) {
                 items: rows.map((it) => ({
                     name: (it.receipt_name || it.name).trim(), product_name: it.name.trim(), pack_size: Math.max(1, Number(it.pack_size) || 1),
                     pack_fixed: !!it.packFixed, keep_price: it.item_type === 'stock' && !!it.keepPrice,
+                    // An existing product keeps its normal price unless the price was typed in on purpose.
+                    change_price: it.item_type === 'stock' && !!it.match && !!it.priceTouched && !it.keepPrice && !it.promo,
+                    confirm_loss: lossOk.has(it),
                     item_type: it.item_type, product_id: chosenProductId(it), new_product: it.item_type === 'stock' && it.forceNew,
                     barcode: it.barcode.trim(), qty: Number(it.qty), unit_cost: Number(it.unit_cost),
                     line_total: Number(it.line_total), sale_price: Number(it.sale_price) || null,

@@ -63,6 +63,41 @@ class PurchaseService
     }
 
     /**
+     * The per-piece price a stock line sells at once saved. Restocking an existing product
+     * keeps its normal price unless the user changed it on purpose (change_price) or this
+     * round is a promotion; a product without a price yet, or a new one, takes the line's
+     * price or the suggested one.
+     */
+    private function linePrice(array $l, ?array $match): float
+    {
+        if ($l['promo'] && $l['sale_price'] !== null) {
+            return $l['sale_price'];
+        }
+        if ($match) {
+            if ($l['keep_price']) {
+                return (float) $match['sale_price'];
+            }
+            $regular = self::regularOf($match);
+            if ($regular > 0 && !($l['change_price'] && $l['sale_price'] !== null)) {
+                return $regular;
+            }
+        }
+        return $l['sale_price'] ?? ($l['piece_cost'] > 0 ? $this->suggestedPrice($l['piece_cost']) : 0.0);
+    }
+
+    /** A warning when the line would sell below its cost per piece (often a wrong pieces-per-pack count), else null. */
+    private function lossNote(array $l, float $price): ?string
+    {
+        if ($price <= 0 || $l['piece_cost'] <= 0 || $price >= $l['piece_cost'] - 0.004) {
+            return null;
+        }
+        return sprintf(
+            'ราคาขาย ฿%s ต่ำกว่าต้นทุน/ชิ้น ฿%s (ขาดทุน ฿%s/ชิ้น) — ตรวจจำนวน จำนวนชิ้นต่อแพ็ค (ตอนนี้ %d ชิ้น) และราคาทุนก่อน ถ้าถูกต้องให้ตั้งราคาขายใหม่',
+            number_format($price, 2), number_format($l['piece_cost'], 2), number_format($l['piece_cost'] - $price, 2), $l['pack_size']
+        );
+    }
+
+    /**
      * Finds the store-owned product a receipt line refers to: explicit id, then
      * barcode (piece barcode, a known pack barcode, or one seen on an earlier
      * purchase of it), then
@@ -297,6 +332,19 @@ class PurchaseService
     }
 
     /**
+     * Stops a line that would sell below its cost per piece until the user has checked it
+     * (confirm_loss): the usual cause is a wrong pieces-per-pack count or quantity read off the receipt.
+     */
+    private function guardLoss(int $i, array $l, float $price): void
+    {
+        if ($l['confirm_loss'] || ($note = $this->lossNote($l, $price)) === null) {
+            return;
+        }
+        throw new \RuntimeException(sprintf('รายการที่ %d (%s): %s — ถ้าตรวจแล้วถูกต้องและตั้งใจขายราคานี้ ให้ยืนยันแล้วบันทึกอีกครั้ง (confirm_loss)',
+            $i + 1, mb_substr($l['receipt_name'], 0, 60), $note));
+    }
+
+    /**
      * Stops a line that would corrupt the books: a cost per piece far above what the
      * product usually costs (a whole pack costed as one piece), a new product that is
      * almost surely one already in stock, or a new product named by an unreadable guess.
@@ -410,6 +458,12 @@ class PurchaseService
             // An edited purchase line whose price was not touched: the product keeps the price it sells at
             // now (a later purchase or the stock page may have changed it); the line keeps its own.
             'keep_price' => !empty($item['keep_price']),
+            // Restocking an existing product keeps its normal price; only change_price (the user typed
+            // a new price on purpose) lets sale_price replace it. A price an import or AI read off a
+            // receipt never changes what the product sells at.
+            'change_price' => !empty($item['change_price']),
+            // The user checked a line whose price is below its cost per piece and saves it anyway.
+            'confirm_loss' => !empty($item['confirm_loss']),
             'promo' => $promo,
             // The normal price while this round sells at the promotion price (null = the product's own).
             'regular_price' => $promo && isset($item['regular_price']) && (float) $item['regular_price'] > 0 ? round((float) $item['regular_price'], 2) : null,
@@ -444,6 +498,9 @@ class PurchaseService
                 'units' => $l['units'],
                 'piece_cost' => $l['piece_cost'],
                 'suggested_price' => $l['piece_cost'] > 0 ? $this->suggestedPrice($l['piece_cost']) : 0,
+                // The per-piece price saving this line sells at, and a note when that is below cost.
+                'price' => $type === 'stock' ? $this->linePrice($l, $match) : null,
+                'price_loss' => $type === 'stock' ? $this->lossNote($l, $this->linePrice($l, $match)) : null,
                 // Existing products that look like this line when nothing matched (pick one, or mark it new).
                 'candidates' => $similar,
                 'warnings' => $type === 'stock' ? $this->lineWarnings($l, $match, $similar) : [],
@@ -1164,7 +1221,11 @@ class PurchaseService
                 if ($promo) {
                     $regular = $l['regular_price'] ?? $regular;
                 }
-                $salePrice = $l['sale_price'] ?? $regular;
+                // Not a promotion: the product keeps its normal price unless the user changed it on purpose.
+                $salePrice = $promo ? $l['sale_price'] : $this->linePrice(['promo' => false] + $l, $match);
+                if (!$l['keep_price']) {
+                    $this->guardLoss($i, $l, $salePrice);
+                }
                 // Moving weighted-average cost: blend what is on the shelf with this lot.
                 $before = $this->products->find($productId);
                 $onHand = max((int) $before['qty_stock'], 0);
@@ -1185,6 +1246,7 @@ class PurchaseService
                 $isNew = isset($createdHere[$productId]);
             } else {
                 $salePrice = $l['sale_price'] ?? $this->suggestedPrice($l['piece_cost']);
+                $this->guardLoss($i, $l, $salePrice);
                 $promo = $promoReady && $l['promo'];
                 $regular = $promo ? ($l['regular_price'] ?? $this->suggestedPrice($l['piece_cost'])) : $salePrice;
                 $productId = $this->products->create([

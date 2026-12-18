@@ -327,7 +327,10 @@ class AiToolbox
         $lineWarnings = [];
         foreach ($draft['items'] as $i => $it) {
             // Checks of each line (unreadable name, flavour/size not matching, cost per piece far off, maybe a duplicate).
-            foreach ((array) ($preview[$i]['warnings'] ?? []) as $w) {
+            // Selling below cost (often a misread pieces-per-pack count): saving refuses it, fix it in the form.
+            $loss = $preview[$i]['price_loss'] ?? null;
+            $checks = array_merge((array) ($preview[$i]['warnings'] ?? []), $loss ? [$loss . ' (กด "แก้ไขในฟอร์ม" เพื่อแก้ก่อนบันทึก)'] : []);
+            foreach ($checks as $w) {
                 $lineWarnings[] = sprintf('รายการที่ %d %s: %s', $i + 1, mb_substr((string) $it['name'], 0, 50), $w);
             }
             $match = $preview[$i]['match'] ?? null;
@@ -343,9 +346,9 @@ class AiToolbox
                 'piece_cost' => $preview[$i]['piece_cost'] ?? $it['unit_cost'],
                 'line_total' => $it['line_total'],
                 // Restocking keeps the product's current sale price; a new product takes the given or suggested one.
-                'sale_price' => $isSupply ? null : ($match ? $match['sale_price'] : ($it['sale_price'] ?? $preview[$i]['suggested_price'] ?? 0)),
+                'sale_price' => $isSupply ? null : ($preview[$i]['price'] ?? ($match ? $match['sale_price'] : ($it['sale_price'] ?? $preview[$i]['suggested_price'] ?? 0))),
                 'status' => $isSupply ? 'ใช้ในกิจการ' : ($match ? 'เติมสต๊อก' : 'สินค้าใหม่'),
-                'warnings' => (array) ($preview[$i]['warnings'] ?? []),
+                'warnings' => $checks,
             ];
         }
         return [
