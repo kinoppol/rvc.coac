@@ -47,6 +47,7 @@ ICONS.members = svg('<circle cx="12" cy="8" r="4"></circle><path d="M4 21v-1a6 6
 ICONS.memberstats = svg('<path d="M3 3v18h18"></path><path d="m7 15 4-4 3 3 5-6"></path><circle cx="19" cy="8" r="1.5"></circle>');
 ICONS.surveys = svg('<rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 8h8M8 12h8M8 16h5"></path><path d="m15 16 1.5 1.5L19 15"></path>');
 ICONS.membersettings = svg('<circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path><path d="M8 3.5 6 2M16 3.5 18 2"></path>');
+ICONS.claude = svg('<path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path>');
 ICONS.suppliers = svg('<path d="M3 21V9l9-6 9 6v12"></path><path d="M9 21v-6h6v6"></path><path d="M3 21h18"></path>');
 ICONS.ledger = svg('<path d="M4 4h12a2 2 0 0 1 2 2v14H6a2 2 0 0 1-2-2z"></path><path d="M18 8h2v12a2 2 0 0 1-2 2H6"></path><path d="M8 8h6M8 12h6M8 16h3"></path>');
 
@@ -105,6 +106,8 @@ const PAGES = [
         { key: 'aiusage', label: 'การใช้งานผู้ช่วย AI', perm: 'ai.usage' },
         // Every signed-in user pairs their own phone (no permission needed); the POS tab needs devices.manage.
         { key: 'android', label: 'แอป Android', perm: null },
+        // Every signed-in user connects Claude Desktop (MCP) as themself: the token has their own permissions.
+        { key: 'claude', label: 'เชื่อมต่อ Claude (MCP)', perm: null },
         { key: 'audit', label: 'ประวัติการแก้ไข', perm: 'audit.view' },
     ]},
 ];
@@ -157,6 +160,7 @@ const PAGE_TITLES = {
     devices: ANDROID_TITLE,
     mobileapp: ANDROID_TITLE,
     audit: ['ระบบ', 'ประวัติการแก้ไขข้อมูล'],
+    claude: ['ระบบ', 'เชื่อมต่อ Claude Desktop (MCP) ให้ Claude ทำงานในระบบด้วยสิทธิ์ของฉัน'],
 };
 
 const CHEVRON = '<svg class="nav-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>';

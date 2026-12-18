@@ -6,6 +6,11 @@ RewriteRule ^(?!(index|install)\.php$).*\.(php\d?|phtml|phar|pht|phps|inc)$ - [F
 # Dotfiles (.htaccess, .user.ini, .env ...) are never served.
 RewriteRule (^|/)\.(?!well-known/) - [F,L]
 
+# Pass "Authorization: Bearer …" (connection tokens for Claude / MCP) on to PHP, which some
+# Apache setups (PHP as CGI/FastCGI) would otherwise drop.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
 # Let real files (css/js/img/install.php) be served directly.
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteRule ^ - [L]

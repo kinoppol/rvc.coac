@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Controllers\AiController;
+use App\Controllers\ApiTokenController;
+use App\Controllers\McpController;
 use App\Controllers\AiReceiptController;
 use App\Controllers\AiUsageController;
 use App\Controllers\AppReleaseController;
@@ -73,7 +75,11 @@ $requestStarted = microtime(true);
 // starting a session for it would only leave an empty session file per request.
 $deviceApi = preg_match('#/api/(device|mobile)/#', (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH)) === 1
     // The mobile app's native screens call the web's own endpoints with the device token (AuthMiddleware).
-    || trim((string) ($_SERVER['HTTP_X_DEVICE_TOKEN'] ?? '')) !== '';
+    || trim((string) ($_SERVER['HTTP_X_DEVICE_TOKEN'] ?? '')) !== ''
+    // Claude Desktop (MCP) and other programs signed in by a connection token (ApiTokenAuth): no cookie either.
+    || preg_match('#/api/mcp(/|$)#', (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH)) === 1
+    || str_starts_with(trim((string) ($_SERVER['HTTP_X_API_TOKEN'] ?? '')), 'rvc_')
+    || preg_match('/^Bearer\s+rvc_/i', (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '')) === 1;
 if (!$deviceApi && session_status() === PHP_SESSION_NONE) {
     // PHP locks the session file while a request holds it open, so one slow request
     // (an AI receipt read, a POS import) would make every other request of that user
@@ -131,6 +137,12 @@ $app->get('/api/auth/methods', [AuthController::class, 'methods']);
 $app->post('/api/auth/qr', [AuthController::class, 'qrStart']);
 $app->get('/api/auth/qr/status', [AuthController::class, 'qrStatus']);
 $app->get('/api/portal/{code}/{token}', [PortalController::class, 'show']);
+
+// ---- Claude Desktop / MCP clients (McpController): signed in by a connection token made on the page เชื่อมต่อ Claude ----
+McpController::$app = $app;
+$app->post('/api/mcp', [McpController::class, 'handle']);
+$app->post('/api/mcp/{token:rvc_[a-f0-9]{48}}', [McpController::class, 'handle']);
+$app->map(['GET', 'DELETE'], '/api/mcp[/{token}]', [McpController::class, 'noStream']);
 
 // ---- Android POS app (docs/android-pos-app.md): the app file is open to download (useless until paired) ----
 $app->get('/api/app/pos.apk', [AppReleaseController::class, 'download']);
@@ -279,6 +291,10 @@ $app->group('/api', function ($group) {
     $group->get('/my/mobile-devices', [MobileController::class, 'myDevices']);
     $group->post('/my/mobile-devices/pair', [MobileController::class, 'pair']);
     $group->post('/my/mobile-devices/{id:[0-9]+}/revoke', [MobileController::class, 'revoke']);
+    // เชื่อมต่อ Claude (MCP): every signed-in user makes tokens for themself; they work with that user's own permissions.
+    $group->get('/my/api-tokens', [ApiTokenController::class, 'index']);
+    $group->post('/my/api-tokens', [ApiTokenController::class, 'store']);
+    $group->post('/my/api-tokens/{id:[0-9]+}/revoke', [ApiTokenController::class, 'revoke']);
 
     $group->get('/dashboard', [DashboardController::class, 'index']);
     $group->get('/dashboard/sales-chart', [DashboardController::class, 'salesChart']);

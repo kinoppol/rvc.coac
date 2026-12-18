@@ -19,7 +19,8 @@ class ReadOnlyGuard implements MiddlewareInterface
 {
     public const ROLE = 'executive';
     private const ALLOWED = ['#/api/auth/logout$#', '#/api/auth/role$#', '#/api/auth/qr/approve$#',
-        '#/api/my/mobile-devices/pair$#', '#/api/my/mobile-devices/[0-9]+/revoke$#'];
+        '#/api/my/mobile-devices/pair$#', '#/api/my/mobile-devices/[0-9]+/revoke$#',
+        '#/api/my/api-tokens$#', '#/api/my/api-tokens/[0-9]+/revoke$#'];
 
     public function process(Request $request, Handler $handler): Response
     {
