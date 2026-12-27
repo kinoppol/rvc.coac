@@ -104,7 +104,7 @@
 - `promptpay`: `null` = ไม่แสดง QR, หรือ `{target, title, account_name, merchant_code, warning_title, warning_detail}` — หน้าชำระเงินแสดงเต็มจอ มีคำเตือน (ว่าง = ไม่แสดง) และ Thai QR Payment เสมอ เหนือปุ่มวิธีชำระ ยอดใน QR คือยอดของแถว `qr` ถ้าไม่มีใช้ยอดที่วิธีอื่นที่ไม่ใช่เงินสดเหลือไว้ สร้างในเครื่อง (ออฟไลน์ได้) `target` เป็นเลขพร้อมเพย์ (10/13/15 หลัก) หรือข้อความจาก QR ร้านค้า (ขึ้นต้น `000201`, tag 29/30); ผู้ดูแลระบบตั้งที่เว็บ เปลี่ยนแล้ว `config_hash` เปลี่ยนด้วย
 - `sell_out_of_stock`: บัญชีนี้มีสวิตช์ "เปิดขายสินค้าที่คงเหลือต่ำกว่า 1" ไหม (สวิตช์ของผู้ใช้ จำค่าในเครื่อง ต้องแสดงแถบเตือนตลอดเวลาที่เปิด "แตะเพื่อปิด")
 - `sell_out_of_stock_always`: ทุกคนขายเกินสต๊อกได้เสมอ (ไม่มีสวิตช์)
-- `store_hours`, `store_closed_days` (0=อาทิตย์…6=เสาร์), `store_holidays`: ใช้คำนวณ "วันบัญชี" (ข้อ 3.7)
+- `store_hours`, `store_closed_days` (0=อาทิตย์…6=เสาร์), `store_holidays`, `store_special_days` (วันทำการพิเศษ: ร้านเปิดแม้ตรงกับวันปิดหรือวันหยุด): ใช้คำนวณ "วันบัญชี" (ข้อ 3.7)
 - `sale_edit`: เปิดให้ขอแก้ไขการขายไหม และภายในกี่นาที
 
 ### 3.5 ชำระเงิน
@@ -134,7 +134,7 @@
 คำนวณในเครื่องจาก `pos` (ต้องตรงกับเซิร์ฟเวอร์ `SettingsService::businessDay`):
 ```
 businessDay(at):
-  isClosed(d) = weekday(d) ∈ store_closed_days  OR  date(d) ∈ store_holidays
+  isClosed(d) = date(d) ∉ store_special_days  AND  (weekday(d) ∈ store_closed_days  OR  date(d) ∈ store_holidays)
   nextOpen(d) = d+1 วันขึ้นไปจนกว่าจะไม่ใช่วันปิด (สูงสุด 60 วัน)
   day = วันที่ของ at
   if isClosed(day): return {date: nextOpen(day), after_hours: true, holiday: ชื่อวันหยุด(ถ้ามี)}
@@ -259,7 +259,7 @@ businessDay(at):
  "pos": {"payment_methods": [{"key": "cash", "label": "เงินสด"}, …], "payment_mixed": true,
          "sell_out_of_stock": false, "sell_out_of_stock_always": false,
          "store_hours": {"open": "08:00", "close": "16:30"}, "store_closed_days": [0, 6],
-         "store_holidays": [{"date": "2026-12-05", "name": "วันพ่อ"}],
+         "store_holidays": [{"date": "2026-12-05", "name": "วันพ่อ"}], "store_special_days": [{"date": "2026-12-12", "name": "งานเปิดบ้านวิชาการ"}],
          "sale_edit": {"enabled": true, "minutes": 5}, "timezone": "Asia/Bangkok"},
  "settings_hash": "fe9f…", "business_day": {"date": "2026-11-03", "after_hours": false}, "today": "2026-11-03",
  "drawer": {"date": "2026-11-03", "required": true, "open": false, "closed": false, "opening_cash": null,

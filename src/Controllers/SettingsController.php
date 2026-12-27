@@ -181,6 +181,11 @@ class SettingsController
         $user = $request->getAttribute('user');
         $db = Db::connection();
         $settings = new SettingsService($db);
+        if (isset($holidays)) {
+            // A day newly made a holiday here is no longer a special opening day.
+            $special = array_diff_key($settings->specialDays(), array_diff_key($holidays, $settings->holidays()));
+            $body['store_special_days'] = json_encode(array_map(fn ($d, $n) => ['date' => $d, 'name' => $n], array_keys($special), $special), JSON_UNESCAPED_UNICODE);
+        }
         $settings->update($body, (int) $user['id']);
         if (isset($body['session_hours'])) {
             SessionLifetime::save((int) $body['session_hours']);

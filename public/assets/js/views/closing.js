@@ -29,7 +29,11 @@ export async function render(container, { user, permissions = [] } = {}) {
 
     const names = (list) => list.map((p) => escapeHtml(p.full_name)).join(', ');
 
-    function statusPill(c) {
+    /** The store did not open and sold nothing: no summary is needed. */
+    const dayOff = (d) => !d.closing && d.store_day?.closed && !Number(d.sales_count ?? d.figures?.sales_count);
+
+    function statusPill(c, d = null) {
+        if (d && dayOff(d)) return `<span class="pill muted">${d.store_day.holiday ? `วันหยุด${d.store_day.name ? `: ${escapeHtml(d.store_day.name)}` : ''}` : 'ร้านปิด'}</span>`;
         if (!c) return '<span class="pill warn">ยังไม่สรุป</span>';
         return c.verified_at ? '<span class="pill ok">ยืนยันแล้ว</span>' : '<span class="pill">สรุปแล้ว รอยืนยัน</span>';
     }
@@ -52,11 +56,12 @@ export async function render(container, { user, permissions = [] } = {}) {
             <thead><tr><th>วันที่</th><th>เวร</th><th class="num">ยอดขายรวม</th><th class="num">เงินสด</th><th class="num">เงินโอน / QR</th><th class="num">บัตร</th><th class="num">นำเข้า POS</th><th class="num">ควรส่ง</th><th class="num">ส่งแล้ว</th><th>สถานะ</th><th></th></tr></thead>
             <tbody>${data.days.map((d) => {
                 const c = d.closing;
-                const myDay = data.my_duties.includes(d.weekday);
+                const off = dayOff(d);
+                const myDay = data.my_duties.includes(d.weekday) && !off;
                 const short = c && Math.abs(Number(c.cash_sent) - Number(c.expected_send)) >= 0.005;
                 return `
               <tr${myDay && !c ? ' style="background:var(--surface2)"' : ''}>
-                <td style="white-space:nowrap">${W[d.weekday]}<div class="muted" style="font-size:12px">${fmtDate(d.date)}</div></td>
+                <td style="white-space:nowrap">${W[d.weekday]}<div class="muted" style="font-size:12px">${fmtDate(d.date)}</div>${d.store_day?.special ? `<span class="pill ok" style="font-size:11.5px" title="${escapeHtml(d.store_day.name)}">วันทำการพิเศษ</span>` : ''}</td>
                 <td style="font-size:12.5px">${d.on_duty.length ? names(d.on_duty) : '<span class="muted">ไม่มีเวร</span>'}</td>
                 <td class="num">${money(d.total_sales)}</td>
                 <td class="num">${money(d.cash_sales)}</td>
@@ -65,16 +70,84 @@ export async function render(container, { user, permissions = [] } = {}) {
                 <td class="num">${money(d.unknown_sales)}</td>
                 <td class="num">${money(c ? c.expected_send : d.expected_send)}</td>
                 <td class="num">${c ? `<b${short ? ' style="color:var(--bad)"' : ''}>${money(c.cash_sent)}</b>` : '-'}</td>
-                <td>${statusPill(c)}${c ? `<div class="muted" style="font-size:11.5px">${escapeHtml(c.closer_name || '')}</div>` : ''}</td>
-                <td style="text-align:right"><button type="button" class="btn sm ${myDay && !c ? '' : 'secondary'}" data-day="${d.date}">${c ? 'ดู' : (myDay || data.can_manage ? 'สรุปบัญชี' : 'ดู')}</button></td>
+                <td>${statusPill(c, d)}${c ? `<div class="muted" style="font-size:11.5px">${escapeHtml(c.closer_name || '')}</div>` : ''}</td>
+                <td style="text-align:right;white-space:nowrap">${data.can_manage && !c && !off && !d.sales_count ? `<button type="button" class="btn sm secondary" data-day-off="${d.date}" title="ไม่สรุปบัญชีวันนี้ เนื่องจากเป็นวันหยุด">เป็นวันหยุด</button> ` : ''}<button type="button" class="btn sm ${myDay && !c ? '' : 'secondary'}" data-day="${d.date}">${c || off ? 'ดู' : (myDay || data.can_manage ? 'สรุปบัญชี' : 'ดู')}</button></td>
               </tr>`;
             }).join('')}
             </tbody>
           </table></div>
         </section>
-        ${data.can_manage ? rosterHtml() : ''}`;
+        ${data.can_manage ? storeDaysHtml() + rosterHtml() : ''}`;
         container.querySelectorAll('[data-day]').forEach((b) => b.addEventListener('click', () => openDay(b.dataset.day)));
-        if (data.can_manage) wireRoster();
+        container.querySelectorAll('[data-day-off]').forEach((b) => b.addEventListener('click', () => markDayOff(b.dataset.dayOff)));
+        if (data.can_manage) {
+            wireStoreDays();
+            wireRoster();
+        }
+    }
+
+    // ---------------- Special opening days and days off (admin / manager) ----------------
+
+    function storeDaysHtml() {
+        return `
+        <section class="card" style="margin-top:16px">
+          <div class="card-head"><h2>วันทำการพิเศษ / วันหยุดของร้าน</h2></div>
+          <div class="card-pad">
+            <p class="muted" style="font-size:13px;margin:0 0 12px"><b>วันทำการพิเศษ</b>: เปิดร้านในวันที่ปกติปิด ยอดขายลงบัญชีและสรุปบัญชีของวันนั้นเอง ·
+              <b>วันหยุด</b>: วันทำการที่ร้านไม่เปิด ไม่ต้องสรุปบัญชี</p>
+            <form id="sd-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end">
+              <label class="field">วันที่<input type="date" name="date" value="${data.today}" required></label>
+              <label class="field">กำหนดเป็น<select name="type"><option value="open">วันทำการพิเศษ</option><option value="closed">วันหยุด</option></select></label>
+              <label class="field" style="flex:1 1 220px">ชื่อ / เหตุผล<input name="name" maxlength="100" placeholder="เช่น งานเปิดบ้านวิชาการ"></label>
+              <button class="btn">บันทึก</button>
+            </form>
+          </div>
+          ${data.store_days.length ? `<div class="table-wrap"><table><tbody>${data.store_days.map((d) => `<tr>
+            <td style="white-space:nowrap;font-weight:600">${fmtDate(d.date)}</td>
+            <td><span class="pill ${d.type === 'open' ? 'ok' : 'muted'}">${d.type === 'open' ? 'วันทำการพิเศษ' : 'วันหยุด'}</span></td>
+            <td>${escapeHtml(d.name || '-')}</td>
+            <td style="text-align:right"><button type="button" class="btn sm secondary" data-sd-undo="${d.date}">ยกเลิก</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+        </section>`;
+    }
+
+    function wireStoreDays() {
+        container.querySelector('#sd-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const f = Object.fromEntries(new FormData(e.target));
+            setStoreDay(f.date, f.type, f.name);
+        });
+        container.querySelectorAll('[data-sd-undo]').forEach((b) => b.addEventListener('click', () => undoStoreDay(b.dataset.sdUndo)));
+    }
+
+    /** Saves a day's kind, reloads the list; true when saved. */
+    async function setStoreDay(date, type, name = '') {
+        try {
+            const r = (await api.put(`/store-days/${date}`, { type, name })).data;
+            if (r.moved || r.kept) {
+                await alertDialog([
+                    r.moved ? `ย้ายบิลขายนอกเวลา ${r.moved} บิลไปลงบัญชีตามวันทำการใหม่แล้ว` : '',
+                    r.kept ? `มี ${r.kept} บิลที่ยังลงบัญชีวันเดิม เพราะนับเงินในลิ้นชักหรือสรุปบัญชีไปแล้ว` : '',
+                ].filter(Boolean).join('\n'), { title: 'บันทึกแล้ว' });
+            }
+        } catch (e) {
+            alertDialog(e.message, { tone: 'error' });
+            return false;
+        }
+        await load();
+        return true;
+    }
+
+    async function markDayOff(date) {
+        const name = await promptDialog('วันนี้จะไม่ต้องสรุปบัญชี ยกเลิกภายหลังได้', {
+            title: `${fmtDate(date)} ไม่สรุปเนื่องจากเป็นวันหยุด?`, okText: 'บันทึกเป็นวันหยุด',
+            placeholder: 'ชื่อหรือเหตุผลของวันหยุด', required: 'กรุณาระบุชื่อหรือเหตุผลของวันหยุด',
+        });
+        return name === null ? false : setStoreDay(date, 'closed', name);
+    }
+
+    async function undoStoreDay(date) {
+        const ok = await confirmDialog('วันนี้จะกลับไปเป็นตามวันเปิด-ปิดปกติของร้าน', { title: `ยกเลิกการกำหนดวันที่ ${fmtDate(date)}?`, okText: 'ยกเลิกการกำหนด', cancelText: 'ไม่ใช่' });
+        return ok && setStoreDay(date, 'default');
     }
 
     // ---------------- Duty roster (admin / manager) ----------------
@@ -148,7 +221,7 @@ export async function render(container, { user, permissions = [] } = {}) {
         try {
             const d = (await api.get(`/closing/${date}`)).data;
             modal = { el: document.createElement('div'), date, ...d, error: null, busy: false, editing: false, form: null, bankInput: {}, pa: null };
-            if (!d.closing && d.can_submit && d.close_time_reached !== false) startEdit();
+            if (!d.closing && d.can_submit && d.close_time_reached !== false && !(dayOff(d) && d.store_day.holiday)) startEdit();
             document.body.appendChild(modal.el);
             drawDay();
             if (d.can_submit) loadPayOptions(modal);
@@ -193,6 +266,7 @@ export async function render(container, { user, permissions = [] } = {}) {
 
     /** What still needs doing (and has not been skipped for now). */
     function todo(m) {
+        if (dayOff(m) && m.store_day.holiday) return []; // nothing to do on a day off
         const out = [];
         const sk = m.skips || {};
         if (!(m.figures.drawer && m.figures.drawer.counted_cash !== null) && !sk.drawer) out.push('drawer');
@@ -384,7 +458,7 @@ export async function render(container, { user, permissions = [] } = {}) {
         <div class="modal-backdrop">
           <div class="modal" role="dialog" aria-modal="true" aria-label="รายงานสรุปบัญชีวันที่ ${fmtDate(m.date)}" style="width:980px;height:calc(100vh - 32px)">
             <div class="modal-head">
-              <h2>รายงานสรุปบัญชีประจำวัน${weekday} ${fmtDate(m.date)} ${statusPill(c)}</h2>
+              <h2>รายงานสรุปบัญชีประจำวัน${weekday} ${fmtDate(m.date)} ${statusPill(c, m)}</h2>
               <button type="button" class="modal-close" data-close aria-label="ปิด">✕</button>
             </div>
             <div class="no-print" style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px;border-bottom:1px solid var(--border);flex:none">
@@ -527,6 +601,12 @@ export async function render(container, { user, permissions = [] } = {}) {
           </tbody></table>`;
     }
 
+    /** A working day without sales may be left out as a day off. */
+    function dayOffButton(m) {
+        return data.can_manage && !m.closing && !m.store_day?.closed && !m.figures.sales_count
+            ? '<button type="button" class="btn secondary no-print" data-cl-off>ไม่สรุป เนื่องจากเป็นวันหยุด</button>' : '';
+    }
+
     /** Save / edit / confirm, and who summed up and confirmed. */
     function actionsHtml(m) {
         const c = m.closing;
@@ -534,11 +614,17 @@ export async function render(container, { user, permissions = [] } = {}) {
             return `${m.error ? `<div class="error-box">${escapeHtml(m.error)}</div>` : ''}
             <div class="no-print" style="display:flex;gap:8px;justify-content:flex-end">
               ${c ? '<button type="button" class="btn secondary" id="cl-cancel">ยกเลิก</button>' : ''}
+              ${dayOffButton(m)}
               <button type="button" class="btn" id="cl-save" ${m.busy ? 'disabled' : ''}>${m.busy ? 'กำลังบันทึก...' : 'บันทึกสรุปบัญชี'}</button>
             </div>`;
         }
         const early = m.close_time_reached === false;
-        if (!c) return `<div class="muted">ยังไม่มีการสรุปบัญชีวันนี้${!m.can_submit ? ' — สรุปได้เฉพาะผู้ที่มีเวรวันนี้ ผู้จัดการ หรือผู้ดูแลระบบ' : early ? ` — ${escapeHtml(m.close_time_message || '')}` : ''}</div>`;
+        if (dayOff(m) && m.store_day.holiday) {
+            return `<div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end">
+              <span class="muted">ไม่ต้องสรุปบัญชี เนื่องจากเป็นวันหยุด${m.store_day.name ? ` (${escapeHtml(m.store_day.name)})` : ''}</span>
+              ${data.can_manage ? '<button type="button" class="btn secondary" data-cl-undo-off>ยกเลิกวันหยุด</button>' : ''}</div>`;
+        }
+        if (!c) return `<div style="display:flex;justify-content:flex-end">${dayOffButton(m)}</div><div class="muted">ยังไม่มีการสรุปบัญชีวันนี้${!m.can_submit ? ' — สรุปได้เฉพาะผู้ที่มีเวรวันนี้ ผู้จัดการ หรือผู้ดูแลระบบ' : early ? ` — ${escapeHtml(m.close_time_message || '')}` : ''}</div>`;
         const self = Number(c.closer_id) === Number(user?.id);
         return `
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
@@ -663,6 +749,8 @@ export async function render(container, { user, permissions = [] } = {}) {
         const f = m.figures;
         m.el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeDay));
         m.el.querySelector('#cl-print').addEventListener('click', printReport);
+        m.el.querySelector('[data-cl-off]')?.addEventListener('click', async () => { if (await markDayOff(m.date)) closeDay(); });
+        m.el.querySelector('[data-cl-undo-off]')?.addEventListener('click', async () => { if (await undoStoreDay(m.date)) closeDay(); });
         m.el.querySelectorAll('[data-f]').forEach((inp) => inp.addEventListener('input', () => {
             const before = expectedSend(m);
             m.form[inp.dataset.f] = inp.value;

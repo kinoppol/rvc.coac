@@ -444,6 +444,86 @@ export function printReport({ title, period, body, landscape = false }) {
     printHtml(html);
 }
 
+/** An amount in Thai words: 1437.22 → หนึ่งพันสี่ร้อยสามสิบเจ็ดบาทยี่สิบสองสตางค์ */
+export function bahtText(amount) {
+    const DIGIT = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
+    const PLACE = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
+    const read = (n) => {
+        if (n >= 1e6) return `${read(Math.floor(n / 1e6))}ล้าน${n % 1e6 ? read(n % 1e6) : ''}`;
+        const s = String(n);
+        return [...s].map((ch, i) => {
+            const d = Number(ch);
+            const place = s.length - 1 - i;
+            if (!d) return '';
+            if (place === 0 && d === 1 && s.length > 1) return 'เอ็ด';
+            if (place === 1 && d === 1) return 'สิบ';
+            if (place === 1 && d === 2) return 'ยี่สิบ';
+            return DIGIT[d] + PLACE[place];
+        }).join('');
+    };
+    const satang = Math.round(Number(amount) * 100);
+    const baht = Math.floor(satang / 100);
+    const rest = satang % 100;
+    return `${baht || !rest ? `${baht ? read(baht) : 'ศูนย์'}บาท` : ''}${rest ? `${read(rest)}สตางค์` : 'ถ้วน'}`;
+}
+
+/** Prints a claim (ใบเบิกเงิน) for purchases not paid from the drawer, on A4 with signature lines. */
+export function printPurchaseVoucher(v) {
+    const dots = '.................................................';
+    const sign = (role, name) => `<div><div class="line">(${escapeHtml(name || dots)})</div>${role}<br>วันที่ ........../........../..........</div>`;
+    const html = `<!doctype html>
+<html lang="th"><head><meta charset="utf-8">
+<title>ใบเบิกเงิน ${escapeHtml(v.doc_no)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  @page { size: A4; margin: 14mm 12mm; }
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Sarabun', 'Tahoma', sans-serif; color: #111; background: #fff; font-size: 14px; margin: 0; padding: 4mm; }
+  @media print { body { padding: 0; } }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 12px; }
+  h1 { font-size: 22px; margin: 0; }
+  .sub { color: #444; font-size: 13px; }
+  .meta { text-align: right; line-height: 1.6; }
+  .void { border: 2px solid #b00; color: #b00; padding: 4px 10px; margin-bottom: 10px; }
+  p { margin: 0 0 10px; line-height: 1.7; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #999; padding: 5px 7px; vertical-align: top; text-align: left; }
+  th { background: #eee; font-weight: 600; }
+  tr { page-break-inside: avoid; }
+  .num { text-align: right; white-space: nowrap; }
+  .c { text-align: center; white-space: nowrap; }
+  .total td { font-weight: 700; background: #f6f6f6; }
+  .sign { display: grid; grid-template-columns: 1fr 1fr; gap: 44px 40px; margin-top: 50px; text-align: center; page-break-inside: avoid; }
+  .sign .line { border-top: 1px dotted #111; margin: 0 20px 4px; padding-top: 4px; }
+  .foot { margin-top: 24px; font-size: 11px; color: #777; text-align: right; }
+</style></head><body>
+  <div class="head">
+    <div><h1>ใบเบิกเงิน</h1><div class="sub">ร้านค้าสหการ · ค่าซื้อสินค้าเข้าร้าน</div></div>
+    <div class="meta">เลขที่ <b>${escapeHtml(v.doc_no)}</b><br>วันที่ ${escapeHtml(fmtDate(v.voucher_date))}</div>
+  </div>
+  ${v.cancelled_at ? `<div class="void"><b>ยกเลิกแล้ว</b> · เหตุผล: ${escapeHtml(v.cancel_reason || '-')}</div>` : ''}
+  <p>ข้าพเจ้า <b>${escapeHtml(v.payee_name)}</b> ขอเบิกเงินค่าซื้อสินค้าเข้าร้านซึ่งไม่ได้ใช้เงินในลิ้นชัก ตามรายการต่อไปนี้</p>
+  <table>
+    <thead><tr><th class="c">ที่</th><th>เลขที่ใบซื้อ</th><th>วันที่ใบเสร็จ</th><th>ร้าน/ผู้ขาย</th><th>เลขที่ใบเสร็จ</th><th class="num">จำนวนเงิน (บาท)</th></tr></thead>
+    <tbody>${v.items.map((it, i) => `<tr>
+      <td class="c">${i + 1}</td><td style="white-space:nowrap">${escapeHtml(it.doc_no)}</td>
+      <td style="white-space:nowrap">${it.receipt_date ? escapeHtml(fmtDate(it.receipt_date)) : '-'}</td>
+      <td>${escapeHtml(it.supplier_name || '-')}</td><td>${escapeHtml(it.receipt_no || '-')}</td>
+      <td class="num">${money(it.amount)}</td></tr>`).join('')}
+      <tr class="total"><td colspan="5">รวม ${v.items.length} ใบ (${bahtText(v.total)})</td><td class="num">${money(v.total)}</td></tr>
+    </tbody>
+  </table>
+  ${v.note ? `<p style="margin-top:10px">หมายเหตุ: ${escapeHtml(v.note)}</p>` : ''}
+  <div class="sign">
+    ${sign('ผู้เบิกเงิน', v.payee_name)}${sign('ผู้อนุมัติ')}${sign('ผู้จ่ายเงิน')}${sign('ผู้รับเงิน')}
+  </div>
+  <div class="foot">พิมพ์เมื่อ ${escapeHtml(fmtNow())}</div>
+</body></html>`;
+    printHtml(html);
+}
+
 /** Prints a wage voucher (ใบสำคัญจ่ายค่าแรง) for the employee to sign for the money. */
 export function printWageSlip(w, types = {}, methods = {}) {
     const unit = { day: 'วัน', hour: 'ชั่วโมง' }[w.wage_type] || '';

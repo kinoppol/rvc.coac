@@ -6,6 +6,7 @@ import { printPurchaseDoc } from '../print-slip.js';
 import { alertDialog, confirmDialog, promptDialog } from '../dialog.js';
 import { openSupplierModal, supplierOptions } from '../supplier-modal.js';
 import { openReconcile } from '../purchase-reconcile.js';
+import { openVoucher, openVoucherCreate, openVoucherList } from '../purchase-voucher.js';
 
 /**
  * ซื้อสินค้าเข้าร้าน: store-owned purchases. Receipt photos (one receipt may
@@ -66,6 +67,9 @@ export async function render(container, { user, params } = {}) {
     let markup = 20;
     let buyers = []; // staff who may be named as the buyer (cashier / manager / admin)
     let viewing = null; // purchase doc shown in the modal
+    let voucherReady = false; // ใบเบิกเงิน can be made (migration 0095 run)
+    const canVoucher = user?.role !== 'executive'; // the executive role only reads
+    const picked = new Map(); // purchases ticked for a ใบเบิกเงิน, kept across pages and filters: id => row
     let mdOpen = null; // { token, name, html } — a .md file opened in the detail modal
     let evidenceBusy = false;
     let editing = null; // { id, doc_no, ordered?, receive? } while the form holds a saved purchase (ordered: an order not delivered yet)
@@ -242,6 +246,13 @@ export async function render(container, { user, params } = {}) {
         list.counts = res.counts || {};
         markup = res.markup_percent;
         buyers = res.buyers || buyers;
+        voucherReady = !!res.voucher_ready;
+        // A ticked purchase seen again: take its current figures, or drop it when it can no longer be claimed.
+        docs.forEach((d) => {
+            if (!picked.has(Number(d.id))) return;
+            if (d.can_voucher) picked.set(Number(d.id), d);
+            else picked.delete(Number(d.id));
+        });
         // A page past the end (e.g. after cancelling the last one on it): go back to the last page.
         const last = Math.max(1, Math.ceil(list.total / list.per));
         if (list.page > last) {
@@ -513,6 +524,61 @@ export async function render(container, { user, params } = {}) {
         restoreScroll(keep);
     }
 
+    function voucherOn() {
+        return voucherReady && canVoucher;
+    }
+
+    /** What is ticked so far, with the button that makes a ใบเบิกเงิน of it. */
+    function pickBarHtml() {
+        if (!picked.size) return '';
+        const total = [...picked.values()].reduce((s, d) => s + Math.round(Number(d.total) * 100), 0) / 100;
+        return `<div class="pc-pickbar"><span>เลือก <b>${picked.size}</b> ใบ · รวม <b>฿ ${money(total)}</b></span>
+          <span class="actions-row"><button type="button" class="btn secondary sm" data-pick-clear>ล้างที่เลือก</button>
+          <button type="button" class="btn sm" data-pick-make>สร้างใบเบิกเงิน</button></span></div>`;
+    }
+
+    function pickCellHtml(d) {
+        if (!voucherOn()) return '';
+        return `<td class="pc-pick">${d.can_voucher ? `<label title="เลือกไปสร้างใบเบิกเงิน"><input type="checkbox" data-pick="${d.id}" ${picked.has(Number(d.id)) ? 'checked' : ''} aria-label="เลือก ${escapeHtml(d.doc_no)} ไปสร้างใบเบิกเงิน"></label>`
+            : d.voucher ? `<input type="checkbox" disabled title="อยู่ในใบเบิกเงิน ${escapeHtml(d.voucher.doc_no)} แล้ว" aria-label="อยู่ในใบเบิกเงินแล้ว">` : ''}</td>`;
+    }
+
+    /** Redraws only the ticks and the bar, so ticking never moves the page. */
+    function refreshPicks() {
+        const bar = container.querySelector('#pc-pickbar');
+        if (!bar) return;
+        bar.innerHTML = pickBarHtml();
+        const boxes = [...container.querySelectorAll('[data-pick]')];
+        boxes.forEach((b) => { b.checked = picked.has(Number(b.dataset.pick)); });
+        const all = container.querySelector('[data-pick-all]');
+        if (all) {
+            const n = boxes.filter((b) => b.checked).length;
+            all.disabled = !boxes.length;
+            all.checked = boxes.length > 0 && n === boxes.length;
+            all.indeterminate = n > 0 && n < boxes.length;
+        }
+        bar.querySelector('[data-pick-clear]')?.addEventListener('click', () => { picked.clear(); refreshPicks(); });
+        bar.querySelector('[data-pick-make]')?.addEventListener('click', () => openVoucherCreate([...picked.values()], {
+            userName: user?.full_name || '',
+            onDone: async (v) => {
+                picked.clear();
+                success = `สร้างใบเบิกเงิน ${v.doc_no} แล้ว: ${v.items.length} ใบ ยอด ฿${money(v.total)}`;
+                await reloadList();
+                showVoucher(v.id);
+            },
+        }));
+    }
+
+    function showVoucher(id) {
+        openVoucher(id, { canEdit: canVoucher, onChange: voucherChanged });
+    }
+
+    async function voucherChanged(v) {
+        success = `ยกเลิกใบเบิกเงิน ${v.doc_no} แล้ว เลือกใบซื้อไปสร้างใบเบิกเงินใหม่ได้`;
+        viewing = null;
+        await reloadList();
+    }
+
     function drawPage() {
         const waiting = list.counts.ordered || 0;
         const drafts = list.counts.draft || 0;
@@ -526,6 +592,7 @@ export async function render(container, { user, params } = {}) {
         <div class="actions-row" style="justify-content:space-between">
           <h2 style="font-size:15px;margin:0">ใบซื้อ${drafts ? ` <span class="pill muted" title="ร่างใบสั่งซื้อที่ยังไม่ได้สั่ง">ร่าง ${drafts} ใบ</span>` : ''}${waiting ? ` <span class="pill warn" title="ใบสั่งซื้อที่ร้านยังไม่มาส่ง">รอส่งของ ${waiting} ใบ</span>` : ''}</h2>
           <div class="actions-row">
+            ${voucherReady ? '<button type="button" class="btn secondary" id="pc-vouchers" title="ใบเบิกเงินค่าซื้อสินค้าที่ไม่ได้ใช้เงินในลิ้นชัก">ใบเบิกเงิน</button>' : ''}
             <button type="button" class="btn secondary" id="pc-suppliers" title="รายชื่อร้าน/ผู้ขายที่เคยซื้อ รวมชื่อที่บันทึกไว้หลายแบบเป็นรายเดียว และกำหนดชื่อเล่น">รายชื่อร้าน/ผู้ขาย</button>
             <button type="button" class="btn" id="pc-open">+ ซื้อสินค้าเข้าร้าน</button>
           </div>
@@ -533,14 +600,17 @@ export async function render(container, { user, params } = {}) {
         ${filtersHtml()}
         <section class="card">
           <div class="table-wrap"><table>
-            <thead><tr><th>เลขที่</th><th>วันที่ใบเสร็จ</th><th>ร้าน/ผู้ขาย</th><th class="num">รายการ</th><th class="num">ยอดสุทธิ</th><th class="num" title="ส่วนที่ซื้อมาใช้ในกิจการ (ต้นทุน)">ใช้ในกิจการ</th><th title="หลักฐานใบเสร็จ: รูปภาพ / ไฟล์ .md">หลักฐาน</th><th>บันทึกโดย</th><th></th></tr></thead>
+            <thead><tr>${voucherOn() ? '<th class="pc-pick"><label title="เลือกใบซื้อที่ไม่ได้ใช้เงินในลิ้นชักทั้งหมดในหน้านี้"><input type="checkbox" data-pick-all aria-label="เลือกทั้งหน้า"></label></th>' : ''}<th>เลขที่</th><th>วันที่ใบเสร็จ</th><th>ร้าน/ผู้ขาย</th><th class="num">รายการ</th><th class="num">ยอดสุทธิ</th><th class="num" title="ส่วนที่ซื้อมาใช้ในกิจการ (ต้นทุน)">ใช้ในกิจการ</th><th title="หลักฐานใบเสร็จ: รูปภาพ / ไฟล์ .md">หลักฐาน</th><th>บันทึกโดย</th><th></th></tr></thead>
             <tbody>
               ${docs.map((d) => `
                 <tr class="${isCancelled(d) ? 'pc-cancelled' : ''}">
+                  ${pickCellHtml(d)}
                   <td style="font-weight:600;white-space:nowrap">${escapeHtml(d.doc_no)} ${d.source === 'ai' ? '<span class="pill muted" title="อ่านจากใบเสร็จด้วย AI">AI</span>' : ''}${d.funding === 'profit' ? ' <span class="pill ok" title="ซื้อด้วยเงินกำไรของกิจการ ไม่นับเป็นงบลงทุน">เงินกำไร</span>' : ''}${d.funding === 'stock' ? ' <span class="pill muted" title="สินค้าคงค้างในร้าน ไม่ได้ซื้อใหม่ ไม่นับเป็นเงินที่จ่าย">สินค้าคงค้าง</span>' : ''}
                     ${isCancelled(d) ? `<span class="pill bad" title="${escapeHtml(d.cancel_reason || '')}">ยกเลิกแล้ว</span>` : ''}
                     ${isOrdered(d) ? '<span class="pill warn" title="ใบสั่งซื้อ ร้านยังไม่มาส่ง สินค้ายังไม่เข้าสต๊อก">รอส่งของ</span>' : ''}
-                    ${isDraft(d) ? '<span class="pill muted" title="ยังไม่ได้สั่งกับร้าน เพิ่มรายการได้อีก">ร่างใบสั่งซื้อ</span>' : ''}</td>
+                    ${isDraft(d) ? '<span class="pill muted" title="ยังไม่ได้สั่งกับร้าน เพิ่มรายการได้อีก">ร่างใบสั่งซื้อ</span>' : ''}
+                    ${d.can_voucher ? '<div><span class="pill muted" style="font-size:11.5px">ไม่ได้ใช้เงินในลิ้นชัก</span></div>' : ''}
+                    ${d.voucher ? `<div><button type="button" class="link-btn" data-voucher="${d.voucher.id}" title="ดูใบเบิกเงิน">ใบเบิก ${escapeHtml(d.voucher.doc_no)}</button></div>` : ''}</td>
                   <td>${d.receipt_date ? fmtDate(d.receipt_date) : '-'}</td>
                   <td>${escapeHtml(d.supplier_name)}${d.receipt_no ? `<div class="muted" style="font-size:12px">${escapeHtml(d.receipt_no)}</div>` : ''}</td>
                   <td class="num">${d.item_count}</td>
@@ -554,11 +624,12 @@ export async function render(container, { user, params } = {}) {
                     <button type="button" class="btn secondary sm" data-receive="${d.id}" title="ซื้อของแล้ว: ตรวจกับใบเสร็จแล้วรับเข้าสต๊อก">รับสินค้า</button>` : ''}
                     ${isCancelled(d) ? '' : `<button type="button" class="btn secondary sm" data-edit="${d.id}" ${editing?.id === Number(d.id) ? 'disabled title="กำลังแก้ไขอยู่"' : ''}>แก้ไข</button>
                     <button type="button" class="btn secondary sm pc-cancel-btn" data-cancel="${d.id}" data-doc="${escapeHtml(d.doc_no)}">ยกเลิก</button>`}</td>
-                </tr>`).join('') || `<tr><td colspan="9" class="empty">${list.q || list.status || list.range !== 'all' ? 'ไม่พบใบซื้อตามเงื่อนไขที่เลือก' : 'ยังไม่มีใบซื้อ'}</td></tr>`}
+                </tr>`).join('') || `<tr><td colspan="${voucherOn() ? 10 : 9}" class="empty">${list.q || list.status || list.range !== 'all' ? 'ไม่พบใบซื้อตามเงื่อนไขที่เลือก' : 'ยังไม่มีใบซื้อ'}</td></tr>`}
             </tbody>
           </table></div>
           ${list.total > 0 ? pagerHtml() : ''}
         </section>
+        <div id="pc-pickbar"></div>
         ${formOpen ? formHtml() : ''}
         ${viewing ? viewHtml(viewing) : ''}`;
         bind();
@@ -1017,6 +1088,7 @@ export async function render(container, { user, params } = {}) {
                 </tbody></table></div>
               ${evidenceHtml(d)}
               ${historyHtml(d)}
+              ${d.voucher ? `<p style="font-size:13px;margin:12px 0 0">เบิกเงินแล้วใน <button type="button" class="link-btn" data-voucher="${d.voucher.id}">${escapeHtml(d.voucher.doc_no)}</button></p>` : ''}
               <p class="muted" style="font-size:12.5px;margin:12px 0 0">${d.buyer_name ? `ผู้ซื้อ <b>${escapeHtml(d.buyer_name)}</b> · ` : ''}บันทึกโดย ${escapeHtml(d.user_name || '-')} · ${fmtDateTime(d.created_at)}${d.note ? ` · ${escapeHtml(d.note)}` : ''}</p>
             </div>
             <div class="modal-foot">${isCancelled(d) ? '<span></span>' : `<button type="button" class="btn secondary pc-cancel-btn" data-cancel="${d.id}" data-doc="${escapeHtml(d.doc_no)}">ยกเลิกใบซื้อนี้</button>`}<div class="actions-row">
@@ -1285,6 +1357,19 @@ export async function render(container, { user, params } = {}) {
         container.querySelectorAll('[data-list-status]').forEach((b) => b.addEventListener('click', () => { list.status = b.dataset.listStatus; list.page = 1; reloadList(); }));
         container.querySelector('#pc-per')?.addEventListener('change', (e) => { list.per = Number(e.target.value); list.page = 1; reloadList(); });
         container.querySelectorAll('[data-page]').forEach((b) => b.addEventListener('click', () => { list.page = Number(b.dataset.page); reloadList(); }));
+        container.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('change', () => {
+            const id = Number(b.dataset.pick);
+            if (b.checked) picked.set(id, docs.find((d) => Number(d.id) === id));
+            else picked.delete(id);
+            refreshPicks();
+        }));
+        container.querySelector('[data-pick-all]')?.addEventListener('change', (e) => {
+            docs.filter((d) => d.can_voucher).forEach((d) => (e.target.checked ? picked.set(Number(d.id), d) : picked.delete(Number(d.id))));
+            refreshPicks();
+        });
+        refreshPicks();
+        container.querySelector('#pc-vouchers')?.addEventListener('click', () => openVoucherList({ canEdit: canVoucher, onChange: voucherChanged }));
+        container.querySelectorAll('[data-voucher]').forEach((b) => b.addEventListener('click', () => showVoucher(Number(b.dataset.voucher))));
         container.querySelector('#pc-open').addEventListener('click', () => {
             formOpen = true;
             error = null;

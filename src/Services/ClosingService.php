@@ -124,6 +124,9 @@ class ClosingService
         if (!in_array($purchaseId, array_map(fn ($p) => (int) $p['id'], $this->purchasesOf($date)), true)) {
             throw new \RuntimeException('ไม่พบรายการซื้อสินค้าของวันนี้');
         }
+        if ($fromDrawer) {
+            (new PurchaseVoucherService($this->db, $this->audit))->guard($purchaseId, 'เปลี่ยนเป็นใช้เงินในลิ้นชัก');
+        }
         try {
             $this->db->prepare(
                 'INSERT INTO closing_purchase_flags (purchase_id, from_drawer, user_id, updated_at) VALUES (?, ?, ?, NOW())

@@ -12,6 +12,7 @@ use App\Services\ConsignorPayoutService;
 use App\Services\DocumentNumberService;
 use App\Services\LedgerService;
 use App\Services\SettingsService;
+use App\Services\StoreDayService;
 use App\Services\WageService;
 use App\Support\Db;
 use App\Support\JsonResponse;
@@ -33,6 +34,7 @@ class ClosingController
         $today = date('Y-m-d');
         $from = (new \DateTimeImmutable($today))->modify('-' . ($days - 1) . ' days')->format('Y-m-d');
         $manage = $this->canManage($db, $user);
+        $settings = new SettingsService($db);
         return $this->json($response, ['data' => [
             'today' => $today,
             'can_manage' => $manage,
@@ -40,7 +42,9 @@ class ClosingController
             'my_duties' => $service->dutiesOf((int) $user['id']),
             'roster' => $service->roster(),
             'candidates' => $manage ? $service->candidates() : [],
-            'days' => $service->days($from, $today),
+            // Whether the store opened: a closed day without sales needs no summary.
+            'days' => array_map(fn ($d) => $d + ['store_day' => $settings->dayStatus($d['date'])], $service->days($from, $today)),
+            'store_days' => (new StoreDayService($db, new AuditLogger($db)))->list($from),
         ]]);
     }
 
@@ -56,6 +60,7 @@ class ClosingController
         $settings = new SettingsService($db);
         return $this->json($response, ['data' => $service->report($date) + [
             'closing' => $service->find($date),
+            'store_day' => $settings->dayStatus($date),
             'on_duty' => $service->roster()[$service->weekdayOf($date)],
             'can_submit' => $date <= date('Y-m-d') && ($this->canManage($db, $user) || $service->isOnDuty((int) $user['id'], $date)),
             'close_time_reached' => $settings->closeTimeReached($date, new \DateTimeImmutable()),
@@ -79,6 +84,10 @@ class ClosingController
         $settings = new SettingsService($db);
         if (!$settings->closeTimeReached($date, new \DateTimeImmutable())) {
             return $this->error($response, $settings->closeTimeMessage('สรุปบัญชี'), 422);
+        }
+        $day = $settings->dayStatus($date);
+        if ($day['closed'] && $day['holiday'] && !$this->service($db)->find($date) && !$this->service($db)->figures($date)['sales_count']) {
+            return $this->error($response, 'วันนี้ระบุเป็นวันหยุดของร้าน ไม่ต้องสรุปบัญชี', 422);
         }
         try {
             $row = $this->service($db)->submit($date, (array) $request->getParsedBody(), (int) $user['id'], $this->canManage($db, $user), date('Y-m-d'), $this->ip($request));
@@ -521,6 +530,24 @@ class ClosingController
             return $this->error($response, $e->getMessage(), 422);
         }
         return $this->json($response, ['data' => $row]);
+    }
+
+    /** Body: type (open | closed | default), name. */
+    public function setStoreDay(Request $request, Response $response, array $args): Response
+    {
+        $date = $this->dateParam($args['date']);
+        if ($date === null) {
+            return $this->error($response, 'วันที่ไม่ถูกต้อง', 422);
+        }
+        $db = Db::connection();
+        $body = (array) $request->getParsedBody();
+        try {
+            $data = (new StoreDayService($db, new AuditLogger($db)))->set($date, (string) ($body['type'] ?? ''), (string) ($body['name'] ?? ''),
+                (int) $request->getAttribute('user')['id'], $this->ip($request));
+        } catch (\RuntimeException $e) {
+            return $this->error($response, $e->getMessage(), 422);
+        }
+        return $this->json($response, ['data' => $data]);
     }
 
     public function setRoster(Request $request, Response $response): Response

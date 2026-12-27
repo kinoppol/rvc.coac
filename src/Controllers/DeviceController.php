@@ -95,6 +95,7 @@ class DeviceController
             'store_hours' => ['open' => (string) $settings->get('store_open_time'), 'close' => (string) $settings->get('store_close_time')],
             'store_closed_days' => array_values(array_map('intval', array_filter(explode(',', (string) $settings->get('store_closed_days')), 'strlen'))),
             'store_holidays' => array_map(fn ($d, $n) => ['date' => $d, 'name' => $n], array_keys($settings->holidays()), $settings->holidays()),
+            'store_special_days' => array_map(fn ($d, $n) => ['date' => $d, 'name' => $n], array_keys($settings->specialDays()), $settings->specialDays()),
             'sale_edit' => ['enabled' => $settings->get('sale_edit_enabled') === '1', 'minutes' => (int) $settings->get('sale_edit_minutes')],
             'timezone' => date_default_timezone_get(),
             // The system's name in the app's top bar (ตั้งค่า › หน้าขายสินค้า).

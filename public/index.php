@@ -38,6 +38,7 @@ use App\Controllers\ProductSplitController;
 use App\Controllers\DamageController;
 use App\Controllers\StockAdjustmentController;
 use App\Controllers\PurchaseController;
+use App\Controllers\PurchaseVoucherController;
 use App\Controllers\ReceiveController;
 use App\Controllers\ReportsController;
 use App\Controllers\ReturnController;
@@ -467,6 +468,9 @@ $app->group('/api', function ($group) {
         ->add(new RoleGuard('closing.submit'));
     $group->post('/closing/{date}/verify', [ClosingController::class, 'verify'])
         ->add(new RoleGuard('closing.manage'));
+    // A special opening day on a day off, or a normal day the store did not open (StoreDayService).
+    $group->put('/store-days/{date}', [ClosingController::class, 'setStoreDay'])
+        ->add(new RoleGuard('closing.manage'));
     $group->put('/closing-roster', [ClosingController::class, 'setRoster'])
         ->add(new RoleGuard('closing.manage'));
 
@@ -834,6 +838,15 @@ $app->group('/api', function ($group) {
     $group->post('/purchases/preview', [PurchaseController::class, 'preview'])
         ->add(new RoleGuard('purchase.create'));
     $group->post('/purchases/extract', [PurchaseController::class, 'extract'])
+        ->add(new RoleGuard('purchase.create'));
+    // ใบเบิกเงิน for purchases not paid from the drawer (migration 0095).
+    $group->get('/purchase-vouchers', [PurchaseVoucherController::class, 'index'])
+        ->add(new RoleGuard('purchase.create'));
+    $group->post('/purchase-vouchers', [PurchaseVoucherController::class, 'store'])
+        ->add(new RoleGuard('purchase.create'));
+    $group->get('/purchase-vouchers/{id:[0-9]+}', [PurchaseVoucherController::class, 'show'])
+        ->add(new RoleGuard('purchase.create'));
+    $group->post('/purchase-vouchers/{id:[0-9]+}/cancel', [PurchaseVoucherController::class, 'cancel'])
         ->add(new RoleGuard('purchase.create'));
 
     $group->get('/ai/usage', [AiUsageController::class, 'summary'])

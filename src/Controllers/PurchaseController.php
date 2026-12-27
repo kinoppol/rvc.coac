@@ -48,7 +48,7 @@ class PurchaseController
             'q' => (string) ($q['q'] ?? ''), 'status' => (string) ($q['status'] ?? ''), 'from' => $from, 'to' => $to,
             'page' => (int) ($q['page'] ?? 1), 'per' => (int) ($q['per'] ?? 10),
         ]);
-        return $this->json($response, $list + ['from' => $from, 'to' => $to, 'markup_percent' => $service->markupPercent(), 'buyers' => $service->buyers()]);
+        return $this->json($response, $list + ['from' => $from, 'to' => $to, 'markup_percent' => $service->markupPercent(), 'buyers' => $service->buyers(), 'voucher_ready' => $service->vouchers()->ready()]);
     }
 
     public function show(Request $request, Response $response, array $args): Response
@@ -159,11 +159,21 @@ class PurchaseController
     /** Paid from the drawer of the receipt's day or not (header.from_drawer): set by an admin only. */
     private function saveFromDrawer(array $body, array $user, int $id, Request $request): void
     {
-        $header = (array) ($body['header'] ?? []);
-        if (($user['role'] ?? '') !== 'admin' || !isset($header['from_drawer']) || ($header['funding'] ?? '') === 'stock') {
+        $fromDrawer = $this->drawerChoice($body, $user);
+        if ($fromDrawer === null) {
             return;
         }
-        self::service()->setFromDrawer($id, (string) $header['from_drawer'] !== '0', (int) $user['id'], $request->getServerParams()['REMOTE_ADDR'] ?? null);
+        self::service()->setFromDrawer($id, $fromDrawer, (int) $user['id'], $request->getServerParams()['REMOTE_ADDR'] ?? null);
+    }
+
+    /** The drawer choice sent with a purchase, null when it is not the user's to set (or there is none). */
+    private function drawerChoice(array $body, array $user): ?bool
+    {
+        $header = (array) ($body['header'] ?? []);
+        if (($user['role'] ?? '') !== 'admin' || !isset($header['from_drawer']) || ($header['funding'] ?? '') === 'stock') {
+            return null;
+        }
+        return (string) $header['from_drawer'] !== '0';
     }
 
     public function update(Request $request, Response $response, array $args): Response
@@ -178,6 +188,9 @@ class PurchaseController
         $tokens = array_map('strval', (array) ($body['attachments'] ?? []));
         $current = array_column($attachments->forPurchase($id), 'token');
         try {
+            if ($this->drawerChoice($body, $user)) {
+                self::service()->vouchers()->guard($id, 'เปลี่ยนเป็นใช้เงินในลิ้นชัก'); // before anything is saved
+            }
             $result = self::service()->update(
                 $id,
                 (array) ($body['header'] ?? []),

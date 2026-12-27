@@ -738,6 +738,11 @@ class PurchaseService
                 return $result;
             }
 
+            // A purchase claimed on a voucher (ใบเบิกเงิน) keeps the amount claimed.
+            if (abs((float) $doc['total'] - (float) $h['total']) >= 0.005 || $h['funding'] === 'stock') {
+                $this->vouchers()->guard($id, 'แก้ไขยอดเงินหรือแหล่งเงิน');
+            }
+
             // 1) Undo the old lines, 2) apply the edited ones.
             $stockBefore = $this->stockOf(array_column($old['items'], 'product_id'));
             $discontinued = $this->discontinuedOf(array_column($old['items'], 'product_id'));
@@ -806,6 +811,7 @@ class PurchaseService
         $this->db->beginTransaction();
         try {
             [$doc, $old] = $this->lockActive($id, 'ยกเลิก');
+            $this->vouchers()->guard($id, 'ยกเลิก');
             // An order never delivered moved no stock: nothing to take back.
             $ordered = in_array($doc['status'], ['draft', 'ordered'], true);
             $stockBefore = $ordered ? [] : $this->stockOf(array_column($old['items'], 'product_id'));
@@ -1112,6 +1118,11 @@ class PurchaseService
         return array_map(fn ($d) => $d + ['buyer_name' => $names[(int) ($d['buyer_id'] ?? 0)] ?? null], $rows);
     }
 
+    public function vouchers(): PurchaseVoucherService
+    {
+        return new PurchaseVoucherService($this->db, $this->audit);
+    }
+
     /** Whether the purchase counts as paid from its day's drawer in the daily closing (yes unless flagged otherwise). */
     private function paidFromDrawer(int $id): bool
     {
@@ -1134,6 +1145,9 @@ class PurchaseService
     {
         if ($this->paidFromDrawer($id) === $fromDrawer) {
             return;
+        }
+        if ($fromDrawer) {
+            $this->vouchers()->guard($id, 'เปลี่ยนเป็นใช้เงินในลิ้นชัก');
         }
         try {
             $this->db->prepare(
@@ -1391,7 +1405,7 @@ class PurchaseService
         $total = (int) $stmt->fetchColumn();
         $per = max(1, min(100, (int) ($f['per'] ?? 10)));
         $page = max(1, (int) ($f['page'] ?? 1));
-        return ['data' => $this->recent($per, ($page - 1) * $per, $cond, $params), 'total' => $total, 'counts' => $counts];
+        return ['data' => $this->vouchers()->decorate($this->recent($per, ($page - 1) * $per, $cond, $params)), 'total' => $total, 'counts' => $counts];
     }
 
     public function recent(int $limit = 30, int $offset = 0, string $cond = '', array $params = []): array
@@ -1619,6 +1633,7 @@ class PurchaseService
             unset($it);
         }
         $doc = $this->withBuyerNames([$doc])[0];
+        $doc['voucher'] = $this->vouchers()->activeFor([$id])[$id] ?? null;
         $doc['images'] = array_map([$this->attachments, 'publicInfo'], $this->attachments->forPurchase($id));
         return $doc;
     }

@@ -62,6 +62,7 @@ class SettingsService
         'store_close_time' => '',
         'store_closed_days' => '', // comma list of weekdays the store is closed, 0 = Sunday … 6 = Saturday
         'store_holidays' => '[]', // JSON [{date: "Y-m-d", name}]: public holidays and other days the store is closed
+        'store_special_days' => '[]', // JSON [{date, name}]: days the store opens although it is a closed weekday or a holiday
         // Daily summary (สรุปบัญชีรายวัน), set by the admin.
         'closing_default_wage' => '', // daily wage filled in when paying a day's wage ('' = none)
         'closing_float_default' => '1500', // change kept in the drawer for the next day
@@ -105,8 +106,47 @@ class SettingsService
     /** @return array<string,string> date => name of the days off set in store_holidays */
     public function holidays(): array
     {
+        return self::dates($this->get('store_holidays'));
+    }
+
+    /** @return array<string,string> date => name of the days the store opens on a day off (store_special_days) */
+    public function specialDays(): array
+    {
+        return self::dates($this->get('store_special_days'));
+    }
+
+    /**
+     * Whether the store opens on a day: a special opening day comes before a holiday and a closed weekday.
+     * @return array{closed:bool, special:bool, holiday:bool, name:string}
+     */
+    public function dayStatus(string $date): array
+    {
+        $special = $this->specialDays();
+        $holidays = $this->holidays();
+        $isSpecial = isset($special[$date]);
+        return [
+            'closed' => $this->closedDayTest()(new \DateTimeImmutable($date)),
+            'special' => $isSpecial,
+            'holiday' => !$isSpecial && isset($holidays[$date]),
+            'name' => $isSpecial ? $special[$date] : ($holidays[$date] ?? ''),
+        ];
+    }
+
+    /** @return \Closure(\DateTimeImmutable):bool whether the store is closed that day (settings read once) */
+    private function closedDayTest(): \Closure
+    {
+        $closedDays = array_filter(explode(',', (string) $this->get('store_closed_days')), 'strlen');
+        $holidays = $this->holidays();
+        $special = $this->specialDays();
+        return fn (\DateTimeImmutable $d) => !isset($special[$d->format('Y-m-d')])
+            && (in_array($d->format('w'), $closedDays, true) || isset($holidays[$d->format('Y-m-d')]));
+    }
+
+    /** @return array<string,string> date => name from a JSON list of {date, name} */
+    private static function dates(?string $json): array
+    {
         $out = [];
-        foreach ((array) json_decode((string) $this->get('store_holidays'), true) as $h) {
+        foreach ((array) json_decode((string) $json, true) as $h) {
             if (is_array($h) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($h['date'] ?? ''))) {
                 $out[$h['date']] = (string) ($h['name'] ?? '');
             }
@@ -118,7 +158,8 @@ class SettingsService
      * The accounting day for a sale made at $at. After closing time, before
      * opening time on a closed day, or any time on a closed day, a sale counts
      * toward the next day the store opens; before opening on an open day it
-     * counts toward that same day. Holidays (store_holidays) are closed days too.
+     * counts toward that same day. Holidays (store_holidays) are closed days too,
+     * unless the day is a special opening day (store_special_days).
      * After closing time, sales stay on the day until its drawer is counted (past_close);
      * once counted (day_closed) they carry over to the next opening day.
      * @return array{date:string, after_hours:bool, holiday?:string, past_close?:bool, next_date?:string, day_closed?:bool}
@@ -127,9 +168,8 @@ class SettingsService
     {
         $open = (string) $this->get('store_open_time');
         $close = (string) $this->get('store_close_time');
-        $closedDays = array_filter(explode(',', (string) $this->get('store_closed_days')), 'strlen');
         $holidays = $this->holidays();
-        $isClosedDay = fn (\DateTimeImmutable $d) => in_array($d->format('w'), $closedDays, true) || isset($holidays[$d->format('Y-m-d')]);
+        $isClosedDay = $this->closedDayTest();
         $nextOpenDay = function (\DateTimeImmutable $d) use ($isClosedDay): \DateTimeImmutable {
             // A long holiday after a weekend can close the store for more than a week.
             for ($i = 0, $n = $d->modify('+1 day'); $i < 60 && $isClosedDay($n); $i++) {
@@ -192,9 +232,7 @@ class SettingsService
         }
         $today = $at->setTime(0, 0);
         $close = (string) $this->get('store_close_time');
-        $closedDays = array_filter(explode(',', (string) $this->get('store_closed_days')), 'strlen');
-        $holidays = $this->holidays();
-        $isClosedDay = fn (\DateTimeImmutable $d) => in_array($d->format('w'), $closedDays, true) || isset($holidays[$d->format('Y-m-d')]);
+        $isClosedDay = $this->closedDayTest();
         if (!$isClosedDay($today) && $close !== '' && $at->format('H:i') >= $close) {
             return $today->format('Y-m-d');
         }

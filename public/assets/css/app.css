@@ -1034,6 +1034,12 @@ td[data-save-cell] { white-space: nowrap; }
 .pc-filters select, .pc-filters input[type="date"] { height: 38px; }
 .pc-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 18px; border-top: 1px solid var(--border); font-size: 13px; }
 .pc-pager select { margin-left: 4px; }
+.pc-pick { width: 36px; }
+.pc-pick label { display: inline-flex; padding: 6px; margin: -6px; cursor: pointer; }
+.pc-pick input { width: 17px; height: 17px; margin: 0; }
+.pc-pickbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 18px; background: var(--surface); border: 1px solid var(--pri); border-radius: 12px; box-shadow: 0 8px 24px rgba(16,24,40,.22); font-size: 13.5px; }
+#pc-pickbar { position: sticky; bottom: 12px; z-index: 5; }
+#pc-pickbar:empty { display: none; }
 
 /* Sound level button and panel (POS, phone counting) */
 .snd-btn { display: inline-flex; align-items: center; gap: 3px; }
